@@ -175,6 +175,7 @@ class SimulatedTransport(Transport):
 
             self.servo_angles[servo] = angle
             self.servo_sequence_active = False
+            self.led_random_requests = 0
 
         # ----------------------------------
         # SECUENCIA AUTOMÁTICA
@@ -226,6 +227,14 @@ class SimulatedTransport(Transport):
 
             self.servo_sequence_active = False
 
+        # ----------------------------------
+        # CANCELAR SECUENCIA
+        # ----------------------------------
+
+         elif command == "LED_RANDOM":
+
+             self.led_random_requests += 1
+       
         # ----------------------------------
         # STOP
         # ----------------------------------
@@ -671,6 +680,13 @@ class SerialController:
             self._servo_sequence_active = False
 
         return ok
+
+   def trigger_random_led_effect(self) -> bool:
+    """Solicita al ESP32 un efecto LED decorativo aleatorio."""
+
+    return self._write_frame(
+        b"LED_RANDOM\n"
+    )
    
     # ----------------------------------
     # PARAR MOTORES
