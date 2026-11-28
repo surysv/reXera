@@ -76,6 +76,12 @@
         $("servo-msg").textContent =
           `Orden aceptada: ${m.command}.`;
       }
+      else if (m.type === "led_accepted") {
+
+    flash(
+        "Efecto LED decorativo aleatorio activado."
+    );
+}
       else if (m.type === "error") { flash(m.detail); }
     };
   }
@@ -298,6 +304,32 @@
     }
   }
 
+// ====================================================
+// RANDOM LED EFFECT BUTTON — L1
+// ====================================================
+
+function handleRandomLedButton(gp) {
+
+    if (
+        !gp.connected ||
+        !gp.supported ||
+        !gp.buttons.l1 ||
+        !S.isOwner
+    ) {
+
+        return;
+    }
+
+    // Solicitar un efecto aleatorio al ESP32.
+    send({
+        type: "led_random"
+    });
+
+    flash(
+        "Solicitado un efecto LED decorativo aleatorio."
+    );
+}
+
 
   // ====================================================
   // CICLO PRINCIPAL DE CONTROL
@@ -333,11 +365,16 @@
         // Leer mando físico.
         const gp = gamepad.poll();
 
+// L1 funciona independientemente de la fuente
+// de conducción seleccionada.
+handleRandomLedButton(gp);
 
-        if (S.inputSource === "gamepad") {
+// El resto de botones sigue dependiendo de
+// tener seleccionado el mando como controlador.
+if (S.inputSource === "gamepad") {
 
-          handleGamepadButtons(gp);
-        }
+    handleGamepadButtons(gp);
+}
 
 
         if (!S.isOwner) {
