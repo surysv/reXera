@@ -115,7 +115,8 @@ async def ws_control(ws: WebSocket) -> None:
                 "servo_sequence",
                 "servo_home",
                 "servo_home_one",
-                "servo_cancel"
+                "servo_cancel",
+                "led_random"
             }:
 
                 # Requiere propietario del control.
@@ -189,9 +190,18 @@ async def ws_control(ws: WebSocket) -> None:
                     # CANCELAR
                     else:
 
+                       elif kind == "servo_cancel":
+
                         sent = st.serial.cancel_servo_sequence()
 
-                        detail = {}
+                         detail = {}
+
+                        else:
+
+                          # Efecto LED aleatorio.
+                          sent = st.serial.trigger_random_led_effect()
+
+                          detail = {}
 
                 except (
                     TypeError,
@@ -222,11 +232,17 @@ async def ws_control(ws: WebSocket) -> None:
 
                 else:
 
-                    await ws.send_json({
-                        "type": "servo_accepted",
-                        "command": kind,
-                        **detail
-                    })
+                    response_type = (
+                    "led_accepted"
+                    if kind == "led_random"
+                    else "servo_accepted"
+                    )
+
+                  await ws.send_json({
+                  "type": response_type,
+                  "command": kind,
+                  **detail
+                  })
 
 
             # ------------------------------------------
