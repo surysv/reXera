@@ -3,6 +3,7 @@
 #include "servo_controller.h"
 #include <stdlib.h>
 #include <string.h>
+#include <esp_system.h>
 
 // ======================================================
 // USB SERIAL
@@ -153,6 +154,39 @@ bool subiendo = true;
 unsigned long lastLedMove = 0;
 bool ledEncendido = false;
 int ledInterval = 150;
+
+// ======================================================
+// DECORATIVE LED EFFECTS
+// ======================================================
+
+enum DecorativeLedEffect : uint8_t {
+
+    DECOR_LED_RAINBOW = 0,
+    DECOR_LED_BREATHING_PURPLE,
+    DECOR_LED_COMET,
+    DECOR_LED_POLICE,
+    DECOR_LED_FIRE,
+    DECOR_LED_TWINKLE
+
+};
+
+// Número de efectos disponibles.
+const uint8_t DECORATIVE_LED_EFFECT_COUNT = 6;
+
+// Duración de cada efecto.
+const uint32_t DECORATIVE_LED_DURATION_MS = 6000;
+
+// Estado del efecto actual.
+bool decorativeLedActive = false;
+
+uint8_t decorativeLedCurrentEffect = DECOR_LED_RAINBOW;
+
+// Último efecto utilizado. Evita repetirlo consecutivamente.
+uint8_t decorativeLedPreviousEffect = 255;
+
+// Temporización.
+uint32_t decorativeLedStartedMs = 0;
+uint32_t decorativeLedLastFrameMs = 0;
 
 
 // ======================================================
@@ -419,6 +453,423 @@ void ledsGiro() {
   leds.show();
 }
 
+
+// ======================================================
+// DECORATIVE LED HELPERS
+// ======================================================
+
+// Conversión de una posición de 0-255 a RGB.
+uint32_t ledsColorWheel(uint8_t position) {
+
+    position = 255 - position;
+
+    if (position < 85) {
+        return leds.Color(
+            255 - position * 3,
+            0,
+            position * 3
+        );
+    }
+
+    if (position < 170) {
+
+        position -= 85;
+
+        return leds.Color(
+            0,
+            position * 3,
+            255 - position * 3
+        );
+    }
+
+    position -= 170;
+
+    return leds.Color(
+        position * 3,
+        255 - position * 3,
+        0
+    );
+}
+
+
+// Ajustar brillo de un color sin modificar el brillo
+// global de la biblioteca NeoPixel.
+uint32_t ledsScaleColor(
+    uint8_t red,
+    uint8_t green,
+    uint8_t blue,
+    uint8_t brightness
+) {
+
+    red = (uint16_t)red * brightness / 255;
+    green = (uint16_t)green * brightness / 255;
+    blue = (uint16_t)blue * brightness / 255;
+
+    return leds.Color(red, green, blue);
+}
+
+
+// Aplicar un mismo color a todos los píxeles.
+void ledsFill(uint32_t color) {
+
+    for (int i = 0; i < NUM_LEDS; i++) {
+        leds.setPixelColor(i, color);
+    }
+
+    leds.show();
+}
+
+
+// ======================================================
+// EFFECT 1: RAINBOW
+// ======================================================
+
+void ledsRainbowDecorative() {
+
+    const uint32_t now = millis();
+
+    if (now - decorativeLedLastFrameMs < 25) {
+        return;
+    }
+
+    decorativeLedLastFrameMs = now;
+
+    const uint8_t offset =
+        (uint8_t)((now - decorativeLedStartedMs) / 8);
+
+    const uint16_t denominator =
+        NUM_LEDS > 0 ? NUM_LEDS : 1;
+
+    for (int i = 0; i < NUM_LEDS; i++) {
+
+        const uint8_t hue =
+            offset + ((uint16_t)i * 256 / denominator);
+
+        leds.setPixelColor(
+            i,
+            ledsColorWheel(hue)
+        );
+    }
+
+    leds.show();
+}
+
+
+// ======================================================
+// EFFECT 2: BREATHING PURPLE
+// ======================================================
+
+void ledsBreathingPurpleDecorative() {
+
+    const uint32_t now = millis();
+
+    if (now - decorativeLedLastFrameMs < 20) {
+        return;
+    }
+
+    decorativeLedLastFrameMs = now;
+
+    const uint16_t phase =
+        ((now - decorativeLedStartedMs) / 8) % 510;
+
+    const uint8_t triangle =
+        phase < 255 ? phase : 510 - phase;
+
+    const uint8_t brightness =
+        20 + (uint16_t)triangle * 190 / 255;
+
+    ledsFill(
+        ledsScaleColor(
+            150,
+            25,
+            255,
+            brightness
+        )
+    );
+}
+
+
+// ======================================================
+// EFFECT 3: COMET
+// ======================================================
+
+void ledsCometDecorative() {
+
+    const uint32_t now = millis();
+
+    if (now - decorativeLedLastFrameMs < 45) {
+        return;
+    }
+
+    decorativeLedLastFrameMs = now;
+
+    if (NUM_LEDS <= 0) {
+        return;
+    }
+
+    leds.clear();
+
+    const int position =
+        ((now - decorativeLedStartedMs) / 45) % NUM_LEDS;
+
+    const uint8_t tailLength =
+        min(4, NUM_LEDS - 1);
+
+    // Crear una pequeña estela.
+    for (int tail = tailLength; tail >= 1; tail--) {
+
+        const int pixel =
+            (position - tail + NUM_LEDS) % NUM_LEDS;
+
+        const uint8_t brightness =
+            220 / (tail + 1);
+
+        leds.setPixelColor(
+            pixel,
+            ledsScaleColor(
+                40,
+                190,
+                255,
+                brightness
+            )
+        );
+    }
+
+    // Cabeza de la cometa.
+    leds.setPixelColor(
+        position,
+        leds.Color(180, 240, 255)
+    );
+
+    leds.show();
+}
+
+
+// ======================================================
+// EFFECT 4: POLICE
+// ======================================================
+
+void ledsPoliceDecorative() {
+
+    const uint32_t now = millis();
+
+    if (now - decorativeLedLastFrameMs < 170) {
+        return;
+    }
+
+    decorativeLedLastFrameMs = now;
+
+    const bool phase =
+        (((now - decorativeLedStartedMs) / 170) % 2) == 0;
+
+    for (int i = 0; i < NUM_LEDS; i++) {
+
+        const bool redPixel =
+            ((i % 2) == 0) == phase;
+
+        leds.setPixelColor(
+            i,
+            redPixel
+                ? leds.Color(255, 0, 0)
+                : leds.Color(0, 20, 255)
+        );
+    }
+
+    leds.show();
+}
+
+
+// ======================================================
+// EFFECT 5: FIRE
+// ======================================================
+
+void ledsFireDecorative() {
+
+    const uint32_t now = millis();
+
+    if (now - decorativeLedLastFrameMs < 75) {
+        return;
+    }
+
+    decorativeLedLastFrameMs = now;
+
+    for (int i = 0; i < NUM_LEDS; i++) {
+
+        const uint8_t red = random(170, 256);
+        const uint8_t green = random(18, 105);
+        const uint8_t blue = random(0, 8);
+
+        leds.setPixelColor(
+            i,
+            leds.Color(red, green, blue)
+        );
+    }
+
+    leds.show();
+}
+
+
+// ======================================================
+// EFFECT 6: TWINKLE
+// ======================================================
+
+void ledsTwinkleDecorative() {
+
+    const uint32_t now = millis();
+
+    if (now - decorativeLedLastFrameMs < 180) {
+        return;
+    }
+
+    decorativeLedLastFrameMs = now;
+
+    // Fondo azul oscuro.
+    for (int i = 0; i < NUM_LEDS; i++) {
+
+        leds.setPixelColor(
+            i,
+            leds.Color(3, 5, 24)
+        );
+    }
+
+    if (NUM_LEDS > 0) {
+
+        // Elegir píxel aleatorio.
+        const int pixel = random(0, NUM_LEDS);
+
+        // Elegir color aleatorio.
+        const uint8_t hue = random(0, 256);
+
+        leds.setPixelColor(
+            pixel,
+            ledsColorWheel(hue)
+        );
+    }
+
+    leds.show();
+}
+
+
+// ======================================================
+// START RANDOM DECORATIVE EFFECT
+// ======================================================
+
+void ledsStartRandomDecorativeEffect() {
+
+    uint8_t selected =
+        (uint8_t)random(
+            0,
+            DECORATIVE_LED_EFFECT_COUNT
+        );
+
+    // Evitar dos efectos iguales consecutivos.
+    if (selected == decorativeLedPreviousEffect) {
+
+        selected =
+            (selected + random(
+                1,
+                DECORATIVE_LED_EFFECT_COUNT
+            )) % DECORATIVE_LED_EFFECT_COUNT;
+    }
+
+    decorativeLedPreviousEffect = selected;
+
+    decorativeLedCurrentEffect = selected;
+
+    decorativeLedStartedMs = millis();
+
+    decorativeLedLastFrameMs = 0;
+
+    decorativeLedActive = true;
+
+    Serial.print("LED_EFFECT_STARTED,");
+
+    Serial.println(selected);
+}
+
+
+// ======================================================
+// UPDATE DECORATIVE EFFECT
+// ======================================================
+
+bool ledsUpdateDecorativeEffect() {
+
+    if (!decorativeLedActive) {
+        return false;
+    }
+
+    // Comprobar si ya terminó.
+    if (
+        millis() - decorativeLedStartedMs
+        >= DECORATIVE_LED_DURATION_MS
+    ) {
+
+        decorativeLedActive = false;
+
+        leds.clear();
+        leds.show();
+
+        Serial.println("LED_EFFECT_FINISHED");
+
+        return false;
+    }
+
+    // Ejecutar el método correspondiente.
+    switch (decorativeLedCurrentEffect) {
+
+        case DECOR_LED_RAINBOW:
+
+            ledsRainbowDecorative();
+
+            break;
+
+
+        case DECOR_LED_BREATHING_PURPLE:
+
+            ledsBreathingPurpleDecorative();
+
+            break;
+
+
+        case DECOR_LED_COMET:
+
+            ledsCometDecorative();
+
+            break;
+
+
+        case DECOR_LED_POLICE:
+
+            ledsPoliceDecorative();
+
+            break;
+
+
+        case DECOR_LED_FIRE:
+
+            ledsFireDecorative();
+
+            break;
+
+
+        case DECOR_LED_TWINKLE:
+
+            ledsTwinkleDecorative();
+
+            break;
+
+
+        default:
+
+            decorativeLedActive = false;
+
+            return false;
+    }
+
+    return true;
+}
+
+
   // ----------------------------------
   // INDIVIDUAL SERVO
   // SERVO,id,angle
@@ -659,6 +1110,19 @@ void leerSerial() {
       mensaje = "";
     }
 
+// ======================================================
+// RANDOM LED EFFECT
+// ======================================================
+
+if (line == "LED_RANDOM") {
+
+    ledsStartRandomDecorativeEffect();
+
+    Serial.println("LED_RANDOM_ACCEPTED");
+
+    return;
+}
+
     // Ignore carriage return
     else if (c != '\r') {
 
@@ -684,6 +1148,8 @@ void setup() {
 
   Serial.begin(BAUDRATE);
 
+  randomSeed(esp_random());
+  
   // -------------------------
   // Motor pins
   // -------------------------
@@ -892,20 +1358,32 @@ void loop() {
     abs(steering) > 5;
 
 
-  if (girando) {
+// ======================================================
+// LED CONTROL
+// ======================================================
 
-    ledsGiro();
+// Si hay un efecto decorativo activo,
+// tendrá prioridad durante su duración.
 
-  }
-  else if (moviendo) {
+if (!ledsUpdateDecorativeEffect()) {
 
-    ledsNaranja();
+    // Recuperar indicadores originales.
 
-  }
-  else {
+    if (girando) {
 
-    ledsAzulRespirando();
-  }
+        ledsGiro();
+
+    }
+    else if (moviendo) {
+
+        ledsNaranja();
+
+    }
+    else {
+
+        ledsAzulRespirando();
+    }
+}
 
 
   // ====================================================
