@@ -243,7 +243,9 @@
 
         square: justPressed(2),
 
-        triangle: justPressed(3)
+        triangle: justPressed(3),
+
+        l1: justPressed(4)
       };
 
       this.prevButtons = currentButtons;
@@ -333,7 +335,8 @@
           cross: false,
           circle: false,
           square: false,
-          triangle: false
+          triangle: false,
+          l1: false
         }
       };
     }
