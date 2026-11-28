@@ -45,3 +45,21 @@ Se utiliza una zona muerta del 12 %. El mando debe ser reconocido por el sistema
 ## LEDs: limitación de la versión recibida
 
 La versión original del repositorio solo define `NUM_LEDS 1` en `firmware/src/main.cpp`, que corresponde al NeoPixel RGB de estado integrado en el ESP32-S3. No contiene controlador ni configuración de una cinta LED externa. No se ha reducido ese valor a cero porque apagaría el único indicador RGB del ESP32 y no modificaría una cinta que no está implementada en este código.
+
+## Botón L1 — Efectos LED aleatorios
+
+Una pulsación del botón L1 del mando PlayStation genera
+un mensaje WebSocket:
+
+{"type": "led_random"}
+
+El backend comprueba que el cliente sea propietario
+del control y envía al ESP32:
+
+LED_RANDOM\n
+
+El ESP32 ejecuta un efecto decorativo aleatorio
+durante 6 segundos.
+
+L1 puede utilizarse aunque la fuente de conducción
+seleccionada sea el joystick web.
