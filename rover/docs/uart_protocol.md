@@ -96,3 +96,29 @@ El firmware actual **conserva la última orden indefinidamente**: si se desconec
 proceso Linux mientras el rover avanza, los motores siguen. Hay que añadir en `firmware/src/main.cpp`
 un temporizador que ponga `throttle = steering = 0` si no llega ninguna trama válida durante
 ~300–500 ms. El backend envía tramas a ~20 Hz mientras hay alguien conduciendo y `0,0` al parar.
+
+## Efectos LED decorativos
+
+| Orden | Función |
+|---|---|
+| LED_RANDOM | Ejecutar un efecto decorativo aleatorio |
+
+El firmware elige entre seis efectos:
+
+1. Rainbow
+2. Breathing Purple
+3. Comet
+4. Police
+5. Fire
+6. Twinkle
+
+Cada efecto dura 6000 ms.
+
+Se evita repetir consecutivamente el mismo efecto.
+
+Durante su ejecución, el efecto decorativo sustituye temporalmente
+el indicador normal de estado del LED.
+
+Cuando termina, se recupera automáticamente el indicador normal.
+
+La orden no modifica ni alimenta el watchdog de movimiento.
