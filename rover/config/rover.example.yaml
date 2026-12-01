@@ -13,19 +13,19 @@ serial:
 
 motion:
 
-  # Velocidad normal.
+  # Velocidad lineal normal.
   max_speed: 70
 
-  # Sensibilidad independiente del giro.
+  # Velocidad de giro.
   max_turn_speed: 80
 
-  # Comunicación con el ESP32.
+  # Frecuencia de envío del joystick.
   send_rate_hz: 40
 
   # Watchdog del backend.
   watchdog_ms: 300
 
-  # Tiempo de inactividad del conductor.
+  # Tiempo máximo de inactividad.
   control_timeout_s: 5.0
 
 camera:
