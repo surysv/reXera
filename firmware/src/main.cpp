@@ -128,7 +128,19 @@ uint32_t lastMotorUpdate = 0;
 // Parada inmediata: STOP o watchdog.
 bool hardStopRequested = false;
 
+// Últimas órdenes de movimiento recibidas.
+int throttle = 0;
+int steering = 0;
+
+// Buffer de entrada serie.
 String mensaje = "";
+
+// Control de líneas demasiado largas.
+bool discardSerialLine = false;
+
+// Indica que se ha recibido una línea demasiado larga.
+// Se descarta hasta recibir el siguiente salto de línea.
+bool discardSerialLine = false;
 
 // ======================================================
 // COMMAND WATCHDOG (safety)
@@ -344,9 +356,9 @@ void moverMotor(
 
   velocidad = constrain(
     velocidad,
-    -255,
-    255
-  );
+    -MOTOR_PWM_LIMIT,
+    MOTOR_PWM_LIMIT
+);
 
   if (velocidad > 0) {
 
@@ -889,207 +901,397 @@ bool ledsUpdateDecorativeEffect() {
 }
 
 
-  // ----------------------------------
-  // INDIVIDUAL SERVO
-  // SERVO,id,angle
-  // ----------------------------------
+ 
+// ======================================================
+// STRICT INTEGER PARSER
+// ======================================================
 
-  if (line.startsWith("SERVO,")) {
+bool parseStrictInt(
+    const String &value,
+    long &out
+) {
 
-    long servo = 0;
-    long angle = 0;
+    String trimmed = value;
+    trimmed.trim();
+
+    if (trimmed.length() == 0) {
+        return false;
+    }
+
+    const char *start = trimmed.c_str();
+
+    char *end = nullptr;
+
+    long parsed = strtol(start, &end, 10);
+
+    // Rechazar cadenas sin números o con caracteres sobrantes.
+    if (end == start || *end != '\0') {
+        return false;
+    }
+
+    out = parsed;
+
+    return true;
+}
+
+
+// ======================================================
+// PARSE TWO INTEGER VALUES
+// ======================================================
+
+bool parseTwoIntegers(
+    const String &line,
+    const char *prefix,
+    long &a,
+    long &b
+) {
+
+    String body = line;
+
+    if (prefix != nullptr) {
+
+        if (!body.startsWith(prefix)) {
+            return false;
+        }
+
+        body = body.substring(strlen(prefix));
+    }
+
+    int comma = body.indexOf(',');
+
+    if (comma <= 0) {
+        return false;
+    }
+
+    // No permitir más de una coma.
+    if (body.indexOf(',', comma + 1) >= 0) {
+        return false;
+    }
+
+    return
+        parseStrictInt(
+            body.substring(0, comma),
+            a
+        )
+        &&
+        parseStrictInt(
+            body.substring(comma + 1),
+            b
+        );
+}
+
+
+// ======================================================
+// PROCESS MOVEMENT COMMAND
+// ======================================================
+
+void processMovementCommand(
+    const String &line
+) {
+
+    long newThrottle = 0;
+    long newSteering = 0;
+
+    // Protocolo antiguo:
+    // throttle,steering
 
     if (
-      !parseTwoIntegers(
-        line,
-        "SERVO,",
-        servo,
-        angle
-      )
+        !parseTwoIntegers(
+            line,
+            nullptr,
+            newThrottle,
+            newSteering
+        )
     ) {
 
-      Serial.println("ERROR,SERVO_FORMAT");
-      return;
+        Serial.println("ERROR,MOVEMENT_FORMAT");
+
+        return;
     }
 
-    if (servo != 1 && servo != 2) {
-
-      Serial.println("ERROR,SERVO_ID");
-      return;
-    }
-
+    // Validar rango.
     if (
-      (servo == 1 &&
-       (angle < 0 || angle > SERVO1_MAX_ANGLE)) ||
-
-      (servo == 2 &&
-       (angle < 0 || angle > SERVO2_MAX_ANGLE))
+        newThrottle < -100 ||
+        newThrottle > 100 ||
+        newSteering < -100 ||
+        newSteering > 100
     ) {
 
-      Serial.println("ERROR,SERVO_RANGE");
-      return;
+        Serial.println("ERROR,MOVEMENT_RANGE");
+
+        return;
     }
 
-    // Una orden manual interrumpe la secuencia.
-    servosCancelSequence();
+    throttle = (int)newThrottle;
+    steering = (int)newSteering;
 
-    if (
-      servoSetAngle(
-        (uint8_t)servo,
-        (int)angle
-      )
-    ) {
+    // IMPORTANTE:
+    // Alimentar el watchdog únicamente cuando recibimos
+    // una orden de movimiento válida.
 
-      Serial.print("SERVO_ACCEPTED,");
-      Serial.print(servo);
-      Serial.print(',');
-      Serial.println(angle);
-
-    }
-
-    else {
-
-      Serial.println("ERROR,SERVO_RANGE");
-    }
-
-    return;
-  }
-
-
-  // ----------------------------------
-  // AUTOMATIC SERVO SEQUENCE
-  // SERVO_SEQ,wait_ms
-  // ----------------------------------
-
-  if (line.startsWith("SERVO_SEQ,")) {
-
-    String waitText = line.substring(
-      String("SERVO_SEQ,").length()
-    );
-
-    long waitMs = 0;
-
-    if (
-      !parseStrictInt(waitText, waitMs) ||
-      waitMs < 0 ||
-      waitMs > 60000
-    ) {
-
-      Serial.println("ERROR,SERVO_SEQUENCE_RANGE");
-      return;
-    }
-
-    if (
-      servosStartSequence(
-        (uint32_t)waitMs
-      )
-    ) {
-
-      Serial.print("SERVO_SEQUENCE_STARTED,");
-      Serial.println(waitMs);
-
-    }
-
-    else {
-
-      Serial.println("ERROR,SERVO_SEQUENCE_START");
-    }
-
-    return;
-  }
-
-
-  // ----------------------------------
-  // ALL SERVOS HOME
-  // ----------------------------------
-
-  if (line == "SERVO_HOME") {
-
-    servosHome();
-
-    Serial.println("SERVO_HOME_ACCEPTED");
-
-    return;
-  }
-
-
-  // ----------------------------------
-  // ONE SERVO HOME
-  // SERVO_HOME,id
-  // ----------------------------------
-
-  if (line.startsWith("SERVO_HOME,")) {
-
-    String servoText = line.substring(
-      String("SERVO_HOME,").length()
-    );
-
-    long servo = 0;
-
-    if (
-      !parseStrictInt(servoText, servo) ||
-      (servo != 1 && servo != 2)
-    ) {
-
-      Serial.println("ERROR,SERVO_HOME_ID");
-      return;
-    }
-
-    servoHome(
-      (uint8_t)servo
-    );
-
-    Serial.print("SERVO_HOME_ACCEPTED,");
-    Serial.println(servo);
-
-    return;
-  }
-
-
-  // ----------------------------------
-  // CANCEL SERVO SEQUENCE
-  // ----------------------------------
-
-  if (line == "SERVO_CANCEL") {
-
-    servosCancelSequence();
-
-    Serial.println("SERVO_CANCEL_ACCEPTED");
-
-    return;
-  }
-
-
-  // ----------------------------------
-  // EMERGENCY STOP
-  // ----------------------------------
-
-  if (line == "STOP") {
-
-    throttle = 0;
-    steering = 0;
-
-    
-    hardStopRequested = true;
     lastCommandMs = millis();
 
     hasMotionHeartbeat = true;
+
     watchdogTripped = false;
 
+    // Una nueva orden válida permite volver a conducir.
+    hardStopRequested = false;
 
-    servosCancelSequence();
+    Serial.print("RECEIVED -> Throttle: ");
+    Serial.print(throttle);
 
-    Serial.println("STOP_ACCEPTED");
+    Serial.print(" Steering: ");
+    Serial.println(steering);
+}
 
-    return;
-  }
 
-  // ======================================================
+// ======================================================
+// PROCESS COMPLETE SERIAL LINE
+// ======================================================
+
+void processSerialLine(
+    String line
+) {
+
+    line.trim();
+
+    if (line.length() == 0) {
+        return;
+    }
+
+
+    // ==================================================
+    // RANDOM LED EFFECT
+    // ==================================================
+
+    if (line == "LED_RANDOM") {
+
+        ledsStartRandomDecorativeEffect();
+
+        Serial.println("LED_RANDOM_ACCEPTED");
+
+        return;
+    }
+
+
+    // ==================================================
+    // INDIVIDUAL SERVO
+    // SERVO,id,angle
+    // ==================================================
+
+    if (line.startsWith("SERVO,")) {
+
+        long servo = 0;
+        long angle = 0;
+
+        if (
+            !parseTwoIntegers(
+                line,
+                "SERVO,",
+                servo,
+                angle
+            )
+        ) {
+
+            Serial.println("ERROR,SERVO_FORMAT");
+
+            return;
+        }
+
+        if (servo != 1 && servo != 2) {
+
+            Serial.println("ERROR,SERVO_ID");
+
+            return;
+        }
+
+        if (
+            (servo == 1 &&
+             (angle < 0 || angle > SERVO1_MAX_ANGLE)) ||
+
+            (servo == 2 &&
+             (angle < 0 || angle > SERVO2_MAX_ANGLE))
+        ) {
+
+            Serial.println("ERROR,SERVO_RANGE");
+
+            return;
+        }
+
+        // Una orden manual cancela la secuencia.
+        servosCancelSequence();
+
+        if (
+            servoSetAngle(
+                (uint8_t)servo,
+                (int)angle
+            )
+        ) {
+
+            Serial.print("SERVO_ACCEPTED,");
+            Serial.print(servo);
+            Serial.print(',');
+            Serial.println(angle);
+
+        }
+
+        else {
+
+            Serial.println("ERROR,SERVO_RANGE");
+        }
+
+        return;
+    }
+
+
+    // ==================================================
+    // AUTOMATIC SERVO SEQUENCE
+    // SERVO_SEQ,wait_ms
+    // ==================================================
+
+    if (line.startsWith("SERVO_SEQ,")) {
+
+        String waitText = line.substring(
+            strlen("SERVO_SEQ,")
+        );
+
+        long waitMs = 0;
+
+        if (
+            !parseStrictInt(waitText, waitMs) ||
+            waitMs < 0 ||
+            waitMs > 60000
+        ) {
+
+            Serial.println("ERROR,SERVO_SEQUENCE_RANGE");
+
+            return;
+        }
+
+        if (
+            servosStartSequence(
+                (uint32_t)waitMs
+            )
+        ) {
+
+            Serial.print("SERVO_SEQUENCE_STARTED,");
+            Serial.println(waitMs);
+
+        }
+
+        else {
+
+            Serial.println("ERROR,SERVO_SEQUENCE_START");
+        }
+
+        return;
+    }
+
+
+    // ==================================================
+    // ALL SERVOS HOME
+    // ==================================================
+
+    if (line == "SERVO_HOME") {
+
+        servosHome();
+
+        Serial.println("SERVO_HOME_ACCEPTED");
+
+        return;
+    }
+
+
+    // ==================================================
+    // ONE SERVO HOME
+    // SERVO_HOME,id
+    // ==================================================
+
+    if (line.startsWith("SERVO_HOME,")) {
+
+        String servoText = line.substring(
+            strlen("SERVO_HOME,")
+        );
+
+        long servo = 0;
+
+        if (
+            !parseStrictInt(servoText, servo) ||
+            (servo != 1 && servo != 2)
+        ) {
+
+            Serial.println("ERROR,SERVO_HOME_ID");
+
+            return;
+        }
+
+        servoHome((uint8_t)servo);
+
+        Serial.print("SERVO_HOME_ACCEPTED,");
+        Serial.println(servo);
+
+        return;
+    }
+
+
+    // ==================================================
+    // CANCEL SERVO SEQUENCE
+    // ==================================================
+
+    if (line == "SERVO_CANCEL") {
+
+        servosCancelSequence();
+
+        Serial.println("SERVO_CANCEL_ACCEPTED");
+
+        return;
+    }
+
+
+    // ==================================================
+    // EMERGENCY STOP
+    // ==================================================
+
+    if (line == "STOP") {
+
+        throttle = 0;
+        steering = 0;
+
+        // Parada inmediata: ignorar las rampas.
+        hardStopRequested = true;
+
+        // No mantener un watchdog antiguo pendiente.
+        lastCommandMs = millis();
+
+        hasMotionHeartbeat = true;
+
+        watchdogTripped = false;
+
+        // Cancelar cualquier secuencia automática.
+        servosCancelSequence();
+
+        Serial.println("STOP_ACCEPTED");
+
+        return;
+    }
+
+
+    // ==================================================
+    // UNKNOWN COMMAND
+    // ==================================================
+
+    // Compatibilidad con el formato antiguo de motores.
+    processMovementCommand(line);
+}
+
+
+// ======================================================
 // MOTOR SLEW RATE LIMITING
 // ======================================================
 
-// Aproxima current al target sin superar step.
-// Si cambia el sentido de giro, primero pasa por cero.
+// Aproxima la velocidad actual a la velocidad deseada.
+// Los cambios de sentido siempre pasan primero por cero.
 
 int approachMotorSpeed(
     int current,
@@ -1101,7 +1303,6 @@ int approachMotorSpeed(
         target != 0 &&
         ((current > 0) != (target > 0));
 
-    // No invertir directamente: primero frenar hasta cero.
     if (reversing) {
         target = 0;
     }
@@ -1110,16 +1311,24 @@ int approachMotorSpeed(
         reversing ||
         abs(target) < abs(current);
 
-    int step = decelerating
+    const int step = decelerating
         ? MOTOR_DECEL_STEP
         : MOTOR_ACCEL_STEP;
 
     if (current < target) {
-        return min(current + step, target);
+
+        return min(
+            current + step,
+            target
+        );
     }
 
     if (current > target) {
-        return max(current - step, target);
+
+        return max(
+            current - step,
+            target
+        );
     }
 
     return current;
@@ -1129,9 +1338,6 @@ int approachMotorSpeed(
 // ======================================================
 // DIFFERENTIAL MIX NORMALIZATION
 // ======================================================
-
-// Mantiene la relación entre las ruedas cuando
-// la mezcla de avance y giro supera el PWM permitido.
 
 void normalizeMotorCommands(
     int &left,
@@ -1168,6 +1374,7 @@ void updateMotorRamp(
 
     uint32_t now = millis();
 
+    // STOP y watchdog tienen prioridad absoluta.
     if (hardStopRequested) {
 
         velocidadActualIzquierda = 0;
@@ -1184,6 +1391,7 @@ void updateMotorRamp(
         now - lastMotorUpdate <
         MOTOR_UPDATE_INTERVAL_MS
     ) {
+
         return;
     }
 
@@ -1202,79 +1410,52 @@ void updateMotorRamp(
         );
 }
 
+
 // ======================================================
 // READ USB SERIAL
 // ======================================================
 
 void leerSerial() {
 
-  while (Serial.available()) {
+    while (Serial.available()) {
 
-    char c = Serial.read();
+        char c = (char)Serial.read();
 
-    // End of message
-    if (c == '\n') {
+        // Fin de línea.
+        if (c == '\n') {
 
-      int coma = mensaje.indexOf(',');
+            if (!discardSerialLine) {
 
-      if (coma > 0) {
+                processSerialLine(mensaje);
+            }
 
-        int nuevoThrottle =
-          mensaje.substring(0, coma).toInt();
+            mensaje = "";
 
-        int nuevoSteering =
-          mensaje.substring(coma + 1).toInt();
+            discardSerialLine = false;
+        }
 
-        // Check that the values are within range
-        if (
-          nuevoThrottle >= -100 &&
-          nuevoThrottle <= 100 &&
-          nuevoSteering >= -100 &&
-          nuevoSteering <= 100
+        // Ignorar retorno de carro.
+        else if (
+            c != '\r' &&
+            !discardSerialLine
         ) {
 
-          throttle = nuevoThrottle;
-          steering = nuevoSteering;
-          lastCommandMs = millis();
+            // Evitar mensajes ilimitados.
+            if (mensaje.length() < 64) {
 
-          Serial.print("RECEIVED -> Throttle: ");
-          Serial.print(throttle);
+                mensaje += c;
+            }
 
-          Serial.print(" Steering: ");
-          Serial.println(steering);
+            else {
+
+                mensaje = "";
+
+                discardSerialLine = true;
+
+                Serial.println("ERROR,LINE_TOO_LONG");
+            }
         }
-      }
-
-      mensaje = "";
     }
-
-// ======================================================
-// RANDOM LED EFFECT
-// ======================================================
-
-if (line == "LED_RANDOM") {
-
-    ledsStartRandomDecorativeEffect();
-
-    Serial.println("LED_RANDOM_ACCEPTED");
-
-    return;
-}
-
-    // Ignore carriage return
-    else if (c != '\r') {
-
-      if (mensaje.length() < 30) {
-
-        mensaje += c;
-
-      }
-      else {
-
-        mensaje = "";
-      }
-    }
-  }
 }
 
 
@@ -1342,262 +1523,220 @@ void setup() {
 }
 
 
+
 // ======================================================
-// LOOP
+// MAIN LOOP
 // ======================================================
 
 void loop() {
 
-  // ====================================================
-  // READ COMMANDS
-  // ====================================================
+    // ==================================================
+    // 1. READ SERIAL COMMANDS
+    // ==================================================
 
-  leerSerial();
-
-  // Watchdog: no recent command -> stop
-  if (hasMotionHeartbeat && !watchdogTripped &&
-    millis() - lastCommandMs > COMMAND_TIMEOUT_MS) {
-
-    throttle = 0;
-    steering = 0;
-
-    // Ignorar cualquier rampa pendiente.
-    hardStopRequested = true;
-
-    servosCancelSequence();
-
-    watchdogTripped = true;
-
-    Serial.println("WATCHDOG -> no command, stopped");
-}
-  
-  // ====================================================
-  // SERVO STATE MACHINE
-  // ====================================================
-
-  // No utiliza delay().
-  servosUpdate();
-
-  
-// ======================================================
-// THROTTLE
-// ======================================================
-
-int velocidad = map(
-    throttle,
-    -100,
-    100,
-    -velocidadLinealMax,
-    velocidadLinealMax
-);
+    leerSerial();
 
 
-// ======================================================
-// STEERING
-// ======================================================
+    // ==================================================
+    // 2. COMMAND WATCHDOG
+    // ==================================================
 
-int giro = map(
-    steering,
-    -100,
-    100,
-    -velocidadGiroMax,
-    velocidadGiroMax
-);
+    uint32_t now = millis();
 
+    if (
+        hasMotionHeartbeat &&
+        !watchdogTripped &&
+        now - lastCommandMs > COMMAND_TIMEOUT_MS
+    ) {
 
-// ======================================================
-// DIFFERENTIAL MIX
-// ======================================================
+        throttle = 0;
+        steering = 0;
 
-// Objetivo de velocidad para cada lado.
-int izquierdaObjetivo =
-    velocidad + giro;
+        // Interrumpir cualquier rampa pendiente.
+        hardStopRequested = true;
 
-int derechaObjetivo =
-    velocidad - giro;
+        // Cancelar la secuencia de servos.
+        servosCancelSequence();
 
+        watchdogTripped = true;
 
-// ======================================================
-// NORMALIZE MOTOR OUTPUT
-// ======================================================
-
-// Conservar proporción entre las ruedas.
-normalizeMotorCommands(
-    izquierdaObjetivo,
-    derechaObjetivo
-);
-
-
-// ======================================================
-// APPLY ACCELERATION / DECELERATION
-// ======================================================
-
-updateMotorRamp(
-    izquierdaObjetivo,
-    derechaObjetivo
-);
-
-
-// ======================================================
-// CURRENT MOTOR SPEED
-// ======================================================
-
-int izquierda =
-    velocidadActualIzquierda;
-
-int derecha =
-    velocidadActualDerecha;
-
-
-  // ====================================================
-  // STEERING / ROTATION
-  // ====================================================
-
-  int giro = map(
-    steering,
-    -100,
-    100,
-    -velocidadGiroMax,
-    velocidadGiroMax
-  );
-
-
-  // ====================================================
-  // DIFFERENTIAL MIX
-  // ====================================================
-  //
-  // throttle != 0 + steering = turn while moving
-  //
-  // throttle = 0 + steering != 0
-  // = rotate in place
-  //
-
-  int izquierda =
-    velocidad + giro;
-
-  int derecha =
-    velocidad - giro;
-
-
-  // ====================================================
-  // LIMIT PWM
-  // ====================================================
-
-  izquierda = constrain(
-    izquierda,
-    -255,
-    255
-  );
-
-  derecha = constrain(
-    derecha,
-    -255,
-    255
-  );
-
-
-  // ====================================================
-  // MOTORS
-  // ====================================================
-
-  // M1 - rear left
-  moverMotor(
-    M1_HA,
-    M1_HB,
-    M1_LA,
-    M1_LB,
-    izquierda * M1_DIR
-  );
-
-
-  // M2 - rear right
-  moverMotor(
-    M2_HA,
-    M2_HB,
-    M2_LA,
-    M2_LB,
-    derecha * M2_DIR
-  );
-
-
-  // M3 - front left
-  moverMotor(
-    M3_HA,
-    M3_HB,
-    M3_LA,
-    M3_LB,
-    izquierda * M3_DIR
-  );
-
-
-  // M4 - front right
-  moverMotor(
-    M4_HA,
-    M4_HB,
-    M4_LA,
-    M4_LB,
-    derecha * M4_DIR
-  );
-
-
-  // ====================================================
-  // LED
-  // ====================================================
-
-  bool moviendo =
-    abs(izquierda) > 5 ||
-    abs(derecha) > 5;
-
-  bool girando =
-    abs(steering) > 5;
-
-
-// ======================================================
-// LED CONTROL
-// ======================================================
-
-// Si hay un efecto decorativo activo,
-// tendrá prioridad durante su duración.
-
-if (!ledsUpdateDecorativeEffect()) {
-
-    // Recuperar indicadores originales.
-
-    if (girando) {
-
-        ledsGiro();
-
+        Serial.println(
+            "WATCHDOG -> no command, stopped"
+        );
     }
-    else if (moviendo) {
 
-        ledsNaranja();
 
+    // ==================================================
+    // 3. SERVO STATE MACHINE
+    // ==================================================
+
+    // Ejecución no bloqueante.
+    servosUpdate();
+
+
+    // ==================================================
+    // 4. LINEAR SPEED
+    // ==================================================
+
+    int velocidad = map(
+        throttle,
+        -100,
+        100,
+        -velocidadLinealMax,
+        velocidadLinealMax
+    );
+
+
+    // ==================================================
+    // 5. STEERING SPEED
+    // ==================================================
+
+    int giro = map(
+        steering,
+        -100,
+        100,
+        -velocidadGiroMax,
+        velocidadGiroMax
+    );
+
+
+    // ==================================================
+    // 6. DIFFERENTIAL MIX
+    // ==================================================
+
+    int izquierdaObjetivo =
+        velocidad + giro;
+
+    int derechaObjetivo =
+        velocidad - giro;
+
+
+    // ==================================================
+    // 7. NORMALIZE OUTPUT
+    // ==================================================
+
+    normalizeMotorCommands(
+        izquierdaObjetivo,
+        derechaObjetivo
+    );
+
+
+    // ==================================================
+    // 8. ACCELERATION / DECELERATION
+    // ==================================================
+
+    updateMotorRamp(
+        izquierdaObjetivo,
+        derechaObjetivo
+    );
+
+
+    // ==================================================
+    // 9. CURRENT MOTOR SPEED
+    // ==================================================
+
+    int izquierda =
+        velocidadActualIzquierda;
+
+    int derecha =
+        velocidadActualDerecha;
+
+
+    // ==================================================
+    // 10. MOTOR OUTPUT
+    // ==================================================
+
+    // Rear left.
+    moverMotor(
+        M1_HA,
+        M1_HB,
+        M1_LA,
+        M1_LB,
+        izquierda * M1_DIR
+    );
+
+    // Rear right.
+    moverMotor(
+        M2_HA,
+        M2_HB,
+        M2_LA,
+        M2_LB,
+        derecha * M2_DIR
+    );
+
+    // Front left.
+    moverMotor(
+        M3_HA,
+        M3_HB,
+        M3_LA,
+        M3_LB,
+        izquierda * M3_DIR
+    );
+
+    // Front right.
+    moverMotor(
+        M4_HA,
+        M4_HB,
+        M4_LA,
+        M4_LB,
+        derecha * M4_DIR
+    );
+
+
+    // ==================================================
+    // 11. LED STATUS
+    // ==================================================
+
+    bool moviendo =
+        abs(izquierda) > 5 ||
+        abs(derecha) > 5;
+
+    bool girando =
+        abs(steering) > 5;
+
+
+    // Los efectos decorativos tienen prioridad.
+    // Cuando terminan, se recupera el estado funcional.
+
+    if (!ledsUpdateDecorativeEffect()) {
+
+        if (girando) {
+
+            ledsGiro();
+
+        }
+
+        else if (moviendo) {
+
+            ledsNaranja();
+
+        }
+
+        else {
+
+            ledsAzulRespirando();
+        }
     }
-    else {
 
-        ledsAzulRespirando();
+
+    // ==================================================
+    // 12. DEBUG
+    // ==================================================
+
+    if (millis() - lastPrint >= 200) {
+
+        lastPrint = millis();
+
+        Serial.print("Throttle: ");
+        Serial.print(throttle);
+
+        Serial.print(" Steering: ");
+        Serial.print(steering);
+
+        Serial.print(" | Left: ");
+        Serial.print(izquierda);
+
+        Serial.print(" Right: ");
+        Serial.println(derecha);
     }
-}
-
-
-  // ====================================================
-  // DEBUG
-  // ====================================================
-
-  if (millis() - lastPrint > 200) {
-
-    lastPrint = millis();
-
-    Serial.print("Throttle: ");
-    Serial.print(throttle);
-
-    Serial.print(" Steering: ");
-    Serial.print(steering);
-
-    Serial.print(" | L: ");
-    Serial.print(izquierda);
-
-    Serial.print(" R: ");
-    Serial.println(derecha);
-  }
 }
