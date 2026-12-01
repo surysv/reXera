@@ -1,384 +1,323 @@
-/* Lectura de mandos USB compatibles con Gamepad API. */
-
+/*
+ * Lectura de mandos USB mediante la Gamepad API.
+ *
+ * Mapeo estándar:
+ *   Ejes 0/1: stick izquierdo (dirección/avance)
+ *   Ejes 2/3: stick derecho (servos)
+ *   Botones 0..5: X, círculo, cuadrado, triángulo, L1, R1
+ *   Botón 6: L2 analógico (Afterburner)
+ *
+ * Los botones de acción se notifican como flanco de pulsación:
+ * solo true durante un ciclo al pasar de suelto a pulsado.
+ */
 (function (global) {
-
   "use strict";
 
-  const DEAD_ZONE = 0.05;
+  const AXIS_DEAD_ZONE = 0.05;
+  const TRIGGER_DEAD_ZONE = 0.05;
 
+  function clamp(value, min, max) {
+    return Math.max(min, Math.min(max, value));
+  }
 
-  // ====================================================
-  // ZONA MUERTA
-  // ====================================================
+  function normalizeAxis(value) {
+    if (!Number.isFinite(value)) return 0;
 
-  function axisValue(value) {
+    const v = clamp(value, -1, 1);
+    const magnitude = Math.abs(v);
 
-    if (
-      !Number.isFinite(value) ||
-      Math.abs(value) <= DEAD_ZONE
-    ) {
+    if (magnitude <= AXIS_DEAD_ZONE) return 0;
 
-      return 0;
-    }
+    const scaled =
+      (magnitude - AXIS_DEAD_ZONE) / (1 - AXIS_DEAD_ZONE);
 
-    const magnitude =
-      (Math.abs(value) - DEAD_ZONE) /
-      (1 - DEAD_ZONE);
+    return Math.sign(v) * clamp(scaled, 0, 1);
+  }
 
-    return (
-      Math.sign(value) *
-      Math.max(
-        0,
-        Math.min(1, magnitude)
-      )
+  function normalizeTrigger(button) {
+    if (!button) return 0;
+
+    // GamepadButton.value es analógico (0..1) en mandos estándar.
+    // El fallback cubre implementaciones que solo exponen pressed.
+    const raw = Number.isFinite(button.value)
+      ? clamp(button.value, 0, 1)
+      : (button.pressed ? 1 : 0);
+
+    if (raw <= TRIGGER_DEAD_ZONE) return 0;
+
+    return clamp(
+      (raw - TRIGGER_DEAD_ZONE) / (1 - TRIGGER_DEAD_ZONE),
+      0,
+      1
     );
   }
 
-
-  // ====================================================
-  // GAMEPAD CONTROLLER
-  // ====================================================
-
   class GamepadController {
-
     constructor(onStatus) {
-
-      this.onStatus = onStatus || function () {};
+      this.onStatus = typeof onStatus === "function"
+        ? onStatus
+        : function () {};
 
       this.index = null;
-
+      this.awaitingReconnect = false;
       this.prevButtons = [];
+      this.buttonsInitialized = false;
+      this.lastStatusKey = "";
+      this.currentStatus = {
+        connected: false,
+        supported: false,
+        text: "Conecta un mando USB para detectarlo."
+      };
 
-      this.lastStatus = "";
+      this._onConnected = (event) => {
+        if (!event || !event.gamepad) return;
 
-
-      // ----------------------------------------------
-      // CONEXIÓN
-      // ----------------------------------------------
-
-      window.addEventListener(
-        "gamepadconnected",
-        (event) => {
-
+        // No sustituir un mando activo por otro que se conecte después.
+        // Solo seleccionar uno nuevo si no hay selección o esperábamos
+        // la reconexión del mando anterior.
+        if (this.index === null || this.awaitingReconnect) {
           this.index = event.gamepad.index;
-
-          this._status(event.gamepad);
+          this.awaitingReconnect = false;
+          this.prevButtons = [];
+          this.buttonsInitialized = false;
+          this._publishStatus(event.gamepad);
         }
-      );
+      };
 
+      this._onDisconnected = (event) => {
+        if (!event || !event.gamepad) return;
 
-      // ----------------------------------------------
-      // DESCONEXIÓN
-      // ----------------------------------------------
-
-      window.addEventListener(
-        "gamepaddisconnected",
-        (event) => {
-
-          if (
-            this.index === event.gamepad.index
-          ) {
-
-            this.index = null;
-
-            this.prevButtons = [];
-
-            this.onStatus({
-              connected: false,
-              supported: false,
-              text: "Mando desconectado"
-            });
-          }
+        if (this.index === event.gamepad.index) {
+          this.index = null;
+          this.awaitingReconnect = true;
+          this.prevButtons = [];
+          this.buttonsInitialized = false;
+          this._publishDisconnected("Mando desconectado");
         }
+      };
+
+      global.addEventListener("gamepadconnected", this._onConnected);
+      global.addEventListener("gamepaddisconnected", this._onDisconnected);
+    }
+
+    _isSupported(gamepad) {
+      return Boolean(
+        gamepad &&
+        gamepad.connected &&
+        gamepad.mapping === "standard" &&
+        gamepad.axes &&
+        typeof gamepad.axes.length === "number" &&
+        gamepad.axes.length >= 4 &&
+        gamepad.buttons &&
+        gamepad.buttons.length >= 7
       );
     }
 
-
-    // ==================================================
-    // ESTADO DEL MANDO
-    // ==================================================
-
-    _status(gamepad) {
-
-      const supported =
-        !!gamepad &&
-        gamepad.mapping === "standard" &&
-        gamepad.axes.length >= 4 &&
-        gamepad.buttons.length >= 7;
-
-      const mappingText =
-        gamepad.mapping === "standard"
-          ? "mapeo estándar"
-          : "mapeo no estándar";
+    _publishStatus(gamepad) {
+      const supported = this._isSupported(gamepad);
+      const id = gamepad && gamepad.id
+        ? gamepad.id
+        : "Mando USB";
 
       const text = supported
+        ? `${id} · mapeo estándar`
+        : `${id} · mando conectado, pero necesita mapeo estándar, 4 ejes y 7 botones`;
 
-        ? `${gamepad.id} · ${mappingText}`
+      const key = `${supported}:${text}:${gamepad ? gamepad.index : "none"}`;
 
-        : `${
-            gamepad
-              ? gamepad.id
-              : "Mando"
-          } · distribución no compatible ` +
-          "(se requieren 4 ejes y 7 botones)";
+      this.currentStatus = {
+        connected: Boolean(gamepad && gamepad.connected),
+        supported,
+        text,
+        mapping: gamepad ? gamepad.mapping : ""
+      };
 
-
-      const key = `${supported}:${text}`;
-
-      if (key !== this.lastStatus) {
-
-        this.lastStatus = key;
-
-        this.onStatus({
-          connected: true,
-          supported,
-          text,
-          mapping: gamepad.mapping
-        });
+      if (key !== this.lastStatusKey) {
+        this.lastStatusKey = key;
+        this.onStatus({ ...this.currentStatus });
       }
 
       return supported;
     }
 
+    _publishDisconnected(text) {
+      const key = `disconnected:${text}`;
 
-    // ==================================================
-    // LEER MANDO
-    // ==================================================
+      this.currentStatus = {
+        connected: false,
+        supported: false,
+        text
+      };
 
-    poll() {
+      if (key !== this.lastStatusKey) {
+        this.lastStatusKey = key;
+        this.onStatus({ ...this.currentStatus });
+      }
+    }
 
-      if (!navigator.getGamepads) {
-
-        return this._empty(
-          "Este navegador no ofrece Gamepad API"
-        );
+    _getGamepad() {
+      if (
+        typeof navigator === "undefined" ||
+        typeof navigator.getGamepads !== "function"
+      ) {
+        this.index = null;
+        this.prevButtons = [];
+        this.buttonsInitialized = false;
+        this._publishDisconnected("Este navegador no ofrece Gamepad API");
+        return null;
       }
 
       let pads;
-
       try {
-
         pads = navigator.getGamepads();
-
-      } catch (_) {
-
-        return this._empty(
-          "No se puede consultar el mando"
-        );
+      } catch (error) {
+        this.index = null;
+        this.prevButtons = [];
+        this.buttonsInitialized = false;
+        this._publishDisconnected("No se puede consultar el mando");
+        return null;
       }
 
+      if (!pads) pads = [];
 
-      // ----------------------------------------------
-      // LOCALIZAR CONTROLADOR
-      // ----------------------------------------------
+      let gamepad = null;
 
-      let gamepad =
-        this.index !== null
-          ? pads[this.index]
-          : null;
+      if (this.index !== null) {
+        gamepad = pads[this.index];
 
-      if (
-        !gamepad ||
-        !gamepad.connected
-      ) {
+        if (!gamepad || !gamepad.connected) {
+          // No cambiar silenciosamente a un segundo mando ya conectado.
+          // Esperar un nuevo evento gamepadconnected.
+          this.index = null;
+          this.awaitingReconnect = true;
+          this.prevButtons = [];
+          this.buttonsInitialized = false;
+          this._publishDisconnected("Mando desconectado; conecta de nuevo el mando para reanudar.");
+          return null;
+        }
+      } else if (!this.awaitingReconnect) {
+        gamepad = Array.from(pads).find(
+          (candidate) => candidate && candidate.connected
+        ) || null;
 
-        gamepad = Array
-          .from(pads)
-          .find(
-            (candidate) =>
-              candidate && candidate.connected
-          ) || null;
+        if (gamepad) {
+          this.index = gamepad.index;
+          this.prevButtons = [];
+          this.buttonsInitialized = false;
+        }
       }
-
 
       if (!gamepad) {
-
-        this.index = null;
-
         this.prevButtons = [];
-
-        return this._empty(
-          "Conecta un mando USB"
+        this.buttonsInitialized = false;
+        this._publishDisconnected(
+          this.awaitingReconnect
+            ? "Mando desconectado; conecta de nuevo el mando para reanudar."
+            : "Conecta un mando USB para detectarlo."
         );
+        return null;
       }
 
+      this._publishStatus(gamepad);
+      return gamepad;
+    }
 
-      this.index = gamepad.index;
+    poll() {
+      const gamepad = this._getGamepad();
 
+      if (!gamepad) {
+        return this._neutral(false, false);
+      }
 
-      // ----------------------------------------------
-      // COMPATIBILIDAD
-      // ----------------------------------------------
-
-      const supported = this._status(gamepad);
-
-      if (!supported) {
-
+      if (!this._isSupported(gamepad)) {
         this.prevButtons = [];
-
+        this.buttonsInitialized = false;
         return this._neutral(true, false);
       }
 
+      const currentButtons = Array.from(gamepad.buttons).map(
+        (button) => Boolean(button && button.pressed)
+      );
 
-      // ----------------------------------------------
-      // BOTONES
-      // ----------------------------------------------
+      // La primera lectura establece una línea base. Si el usuario conecta
+      // el mando con un botón ya pulsado, no ejecutamos una acción por sorpresa.
+      const hasPreviousState =
+        this.buttonsInitialized &&
+        this.prevButtons.length === currentButtons.length;
 
-      const currentButtons =
-        gamepad.buttons.map(
-          (button) => !!button.pressed
-        );
-
-      const justPressed = (index) => (
+      const justPressed = (index) => Boolean(
+        hasPreviousState &&
         currentButtons[index] &&
         !this.prevButtons[index]
       );
 
-
       const buttons = {
+        cross: justPressed(0),
+        circle: justPressed(1),
+        square: justPressed(2),
+        triangle: justPressed(3),
+        l1: justPressed(4),
+        r1: justPressed(5)
+      };
 
-    cross: justPressed(0),
-
-    circle: justPressed(1),
-
-    square: justPressed(2),
-
-    triangle: justPressed(3),
-
-    l1: justPressed(4),
-
-    r1: justPressed(5)
-};
-
-      // ==================================================
-// L2 — AFTERBURNER ANALÓGICO
-// ==================================================
-
-const l2Button = gamepad.buttons[6];
-
-const rawL2 = (
-    l2Button &&
-    Number.isFinite(l2Button.value)
-)
-    ? l2Button.value
-    : (
-        l2Button && l2Button.pressed
-            ? 1
-            : 0
-    );
-
-// Ignorar pequeñas lecturas residuales del gatillo.
-const L2_DEAD_ZONE = 0.05;
-
-// Transformar el intervalo útil a 0..1.
-const boost = Math.max(
-    0,
-    Math.min(
-        1,
-        (rawL2 - L2_DEAD_ZONE) /
-        (1 - L2_DEAD_ZONE)
-    )
-);
+      const boost = normalizeTrigger(gamepad.buttons[6]);
 
       this.prevButtons = currentButtons;
-
-
-      // ----------------------------------------------
-      // DEVOLVER DATOS
-      // ----------------------------------------------
+      this.buttonsInitialized = true;
 
       return {
+        connected: true,
+        supported: true,
+        mapping: gamepad.mapping,
 
-    connected: true,
-    supported: true,
+        // X = dirección (derecha positiva).
+        x: Math.round(normalizeAxis(gamepad.axes[0]) * 100),
 
-    mapping: gamepad.mapping,
+        // Y = avance (stick hacia delante positivo).
+        y: Math.round(-normalizeAxis(gamepad.axes[1]) * 100),
 
-    x: Math.round(
-        axisValue(gamepad.axes[0]) * 100
-    ),
+        // Sticks derechos para servos.
+        servo1Axis: normalizeAxis(gamepad.axes[2]),
+        servo2Axis: -normalizeAxis(gamepad.axes[3]),
 
-    y: Math.round(
-        -axisValue(gamepad.axes[1]) * 100
-    ),
-
-    servo1Axis: axisValue(
-        gamepad.axes[2]
-    ),
-
-    servo2Axis: -axisValue(
-        gamepad.axes[3]
-    ),
-
-    // Afterburner L2.
-    boost,
-
-    buttons
-};
-
-
-    // ==================================================
-    // SIN MANDO
-    // ==================================================
-
-    _empty(text) {
-
-      const key = `false:${text}`;
-
-      if (key !== this.lastStatus) {
-
-        this.lastStatus = key;
-
-        this.onStatus({
-          connected: false,
-          supported: false,
-          text
-        });
-      }
-
-      return this._neutral(
-        false,
-        false
-      );
+        // Presión analógica del gatillo L2, 0..1.
+        boost,
+        buttons
+      };
     }
 
-
-    // ==================================================
-    // ESTADO NEUTRO
-    // ==================================================
-
-    _neutral(
-      connected,
-      supported
-    ) {
-
+    _neutral(connected, supported) {
       return {
-
         connected,
         supported,
-
+        mapping: "",
         x: 0,
         y: 0,
-
         servo1Axis: 0,
         servo2Axis: 0,
-
         boost: 0,
-
         buttons: {
-            cross: false,
-            circle: false,
-            square: false,
-            triangle: false,
-            l1: false,
-            r1: false
-        
+          cross: false,
+          circle: false,
+          square: false,
+          triangle: false,
+          l1: false,
+          r1: false
         }
       };
     }
+
+    dispose() {
+      global.removeEventListener("gamepadconnected", this._onConnected);
+      global.removeEventListener("gamepaddisconnected", this._onDisconnected);
+      this.index = null;
+      this.awaitingReconnect = false;
+      this.prevButtons = [];
+      this.buttonsInitialized = false;
+    }
   }
 
-
   global.GamepadController = GamepadController;
-
+  global.GamepadController.normalizeAxis = normalizeAxis;
+  global.GamepadController.normalizeTrigger = normalizeTrigger;
 })(window);
