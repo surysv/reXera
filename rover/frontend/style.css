@@ -1041,10 +1041,12 @@ input[type=range] {
 /* ================================================= */
 
 #gamepad-status {
-
   text-align: left;
-
   margin-top: 8px;
+}
+
+#gamepad-status.bad {
+  color: var(--bad);
 }
 
 
@@ -1069,21 +1071,18 @@ input[type=range] {
 
     min-width: 100%;
   }
+}
 
 /* ================================================= */
 /* AFTERBURNER INDICATOR */
 /* ================================================= */
 
 #boost-status {
-    transition: color 0.15s ease;
+  transition: color 0.15s ease;
 }
 
 #boost-status.boost-active {
-
-    color: #fb923c;
-
-    font-weight: 800;
-
-    text-shadow: 0 0 8px #ea580c66;
-}
+  color: #fb923c;
+  font-weight: 800;
+  text-shadow: 0 0 8px #ea580c66;
 }
