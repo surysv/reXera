@@ -165,25 +165,25 @@ class MotionManager:
         if callable(cancel):
             cancel()
 
-    def emergency_stop(self):
+    def emergency_stop(self) -> bool:
 
         # Utiliza STOP dedicado para el ESP32.
-        stop = getattr(
-            self.serial,
-            "stop",
-            None
-        )
+        stop = getattr(self.serial, "stop", None)
 
-        if callable(stop):
-            sent = stop()
+        try:
+            if callable(stop):
+                sent = bool(stop())
+            else:
+                sent = self._apply(0, 0)
+        except Exception:
+            log.exception("No se pudo transmitir STOP al ESP32")
+            sent = False
 
-            if sent:
-                self.output = (0, 0)
-
-        else:
-            self._apply(0, 0)
+        if sent:
+            self.output = (0, 0)
 
         self.boost_factor = 0.0
+        return sent
 
     # ==================================================
     # CLIENTES
@@ -307,15 +307,17 @@ class MotionManager:
     # STOP
     # ==================================================
 
-    def stop(self, cid: str | None = None):
+    def stop(self, cid: str | None = None) -> bool:
 
-        self.emergency_stop()
+        sent = self.emergency_stop()
 
         self.cancel_servo_sequence()
 
         self._last_cmd = self.clock()
 
         self._changed()
+
+        return sent
 
     # ==================================================
     # CONFIGURACIÓN
