@@ -63,3 +63,23 @@ durante 6 segundos.
 
 L1 puede utilizarse aunque la fuente de conducción
 seleccionada sea el joystick web.
+
+## Comportamiento seguro del Gamepad (PASO 4)
+
+- `gamepad.js` solo acepta controladores con `mapping === "standard"`, al menos cuatro ejes y siete botones.
+- Los botones de acción (X, círculo, cuadrado, triángulo, L1 y R1) se notifican una vez por pulsación, no en cada lectura mientras se mantiene el botón.
+- La primera lectura establece una línea base: conectar el mando con un botón ya presionado no ejecuta una acción automáticamente.
+- L1 solicita un efecto LED aleatorio. Solo se acepta si el cliente tiene el control exclusivo, aunque la fuente de conducción seleccionada sea el joystick web.
+- L2 (botón estándar 6) se lee como valor analógico `0..1`, con una zona muerta del 5 %. Se transmite como `boost` en los mensajes `move`; el backend decide su efecto y solo lo aplica al avance positivo.
+- Tras STOP, cambio de fuente, adquisición de control, pérdida de foco o desconexión del mando, el frontend envía/neutraliza el movimiento y exige que las entradas activas vuelvan a neutro antes de reanudar.
+- Si se desconecta el mando seleccionado, el frontend vuelve al joystick web y solicita STOP. No cambia silenciosamente a otro mando USB que ya estuviera conectado; espera un nuevo evento de conexión.
+
+### Pruebas JavaScript
+
+Con Node.js 18 o posterior, desde `rover/`:
+
+```bash
+node --check frontend/gamepad.js
+node --check frontend/app.js
+node --test tests/frontend/gamepad.test.cjs
+```
