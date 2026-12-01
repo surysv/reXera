@@ -5,11 +5,11 @@
 // Ajusta estos parámetros durante la instalación.
 // Los pines 8 y 9 son valores genéricos; a cambiar.
 #ifndef SERVO1_PIN
-#define SERVO1_PIN 8
+#define SERVO1_PIN 10
 #endif
 
 #ifndef SERVO2_PIN
-#define SERVO2_PIN 9
+#define SERVO2_PIN 11
 #endif
 
 #ifndef SERVO1_MAX_ANGLE
