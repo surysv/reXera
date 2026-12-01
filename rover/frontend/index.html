@@ -281,15 +281,25 @@
           Conecta un mando USB para detectarlo.
         </p>
 
+        <p
+    id="boost-status"
+    class="hint"
+    aria-live="polite"
+>
+    AFTERBURNER L2: desactivado
+</p>
+
 
         <p class="hint">
-          Mando: stick izquierdo = rover;
-          stick derecho = servos;
-          △ = secuencia;
-          □ = origen;
-          ○ = STOP;
-          × = pedir/liberar control.
-        </p>
+    Mando: stick izquierdo = rover;
+    stick derecho = servos;
+    L2 = afterburner;
+    △ = secuencia;
+    □ = origen;
+    ○ = STOP;
+    × = pedir/liberar control.
+</p>
+        
 
       </div>
 
@@ -565,6 +575,17 @@
           >
 
         </label>
+
+        <label>
+    Velocidad / sensibilidad de giro (%)
+    <input
+        name="motion.max_turn_speed"
+        type="number"
+        min="20"
+        max="100"
+        step="5"
+    >
+</label>
 
 
         <h2>Cámara</h2>
