@@ -105,6 +105,9 @@ void writeServo(
 
 void servosInit() {
 
+  // this mught be better off somewhere else
+  bool hardwareReady = true;
+
   // Servo 1 -> MCPWM TIMER 0, operador A.
   mcpwm_gpio_init(
     MCPWM_UNIT_0,

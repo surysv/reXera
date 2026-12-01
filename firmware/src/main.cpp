@@ -85,10 +85,10 @@ Adafruit_NeoPixel leds(
 // just change 1 to -1.
 //
 
-#define M1_DIR  1
+#define M1_DIR -1
 #define M2_DIR -1
-#define M3_DIR  1
-#define M4_DIR  1
+#define M3_DIR 1
+#define M4_DIR -1
 
 
 // ======================================================
@@ -134,9 +134,6 @@ int steering = 0;
 
 // Buffer de entrada serie.
 String mensaje = "";
-
-// Control de líneas demasiado largas.
-bool discardSerialLine = false;
 
 // Indica que se ha recibido una línea demasiado larga.
 // Se descarta hasta recibir el siguiente salto de línea.
