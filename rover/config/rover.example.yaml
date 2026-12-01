@@ -12,10 +12,21 @@ serial:
   protocol: csv          # ver docs/uart_protocol.md
 
 motion:
-  max_speed: 60          # % (20-100)
-  send_rate_hz: 20       # frecuencia de envío del joystick
-  watchdog_ms: 300       # sin órdenes durante este tiempo -> (0,0)
-  control_timeout_s: 5.0 # el dueño del control inactivo lo pierde
+
+  # Velocidad normal.
+  max_speed: 70
+
+  # Sensibilidad independiente del giro.
+  max_turn_speed: 80
+
+  # Comunicación con el ESP32.
+  send_rate_hz: 40
+
+  # Watchdog del backend.
+  watchdog_ms: 300
+
+  # Tiempo de inactividad del conductor.
+  control_timeout_s: 5.0
 
 camera:
   device: auto           # (Fase 3)
