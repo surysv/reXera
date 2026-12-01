@@ -104,7 +104,7 @@
         !!gamepad &&
         gamepad.mapping === "standard" &&
         gamepad.axes.length >= 4 &&
-        gamepad.buttons.length >= 4;
+        gamepad.buttons.length >= 7;
 
       const mappingText =
         gamepad.mapping === "standard"
@@ -120,7 +120,7 @@
               ? gamepad.id
               : "Mando"
           } · distribución no compatible ` +
-          "(se requieren 4 ejes y 4 botones)";
+          "(se requieren 4 ejes y 7 botones)";
 
 
       const key = `${supported}:${text}`;
@@ -237,16 +237,48 @@
 
       const buttons = {
 
-        cross: justPressed(0),
+    cross: justPressed(0),
 
-        circle: justPressed(1),
+    circle: justPressed(1),
 
-        square: justPressed(2),
+    square: justPressed(2),
 
-        triangle: justPressed(3),
+    triangle: justPressed(3),
 
-        l1: justPressed(4)
-      };
+    l1: justPressed(4),
+
+    r1: justPressed(5)
+};
+
+      // ==================================================
+// L2 — AFTERBURNER ANALÓGICO
+// ==================================================
+
+const l2Button = gamepad.buttons[6];
+
+const rawL2 = (
+    l2Button &&
+    Number.isFinite(l2Button.value)
+)
+    ? l2Button.value
+    : (
+        l2Button && l2Button.pressed
+            ? 1
+            : 0
+    );
+
+// Ignorar pequeñas lecturas residuales del gatillo.
+const L2_DEAD_ZONE = 0.05;
+
+// Transformar el intervalo útil a 0..1.
+const boost = Math.max(
+    0,
+    Math.min(
+        1,
+        (rawL2 - L2_DEAD_ZONE) /
+        (1 - L2_DEAD_ZONE)
+    )
+);
 
       this.prevButtons = currentButtons;
 
@@ -257,32 +289,32 @@
 
       return {
 
-        connected: true,
-        supported: true,
+    connected: true,
+    supported: true,
 
-        mapping: gamepad.mapping,
+    mapping: gamepad.mapping,
 
-        // Stick izquierdo:
-        x: Math.round(
-          axisValue(gamepad.axes[0]) * 100
-        ),
+    x: Math.round(
+        axisValue(gamepad.axes[0]) * 100
+    ),
 
-        y: Math.round(
-          -axisValue(gamepad.axes[1]) * 100
-        ),
+    y: Math.round(
+        -axisValue(gamepad.axes[1]) * 100
+    ),
 
-        // Stick derecho:
-        servo1Axis: axisValue(
-          gamepad.axes[2]
-        ),
+    servo1Axis: axisValue(
+        gamepad.axes[2]
+    ),
 
-        servo2Axis: -axisValue(
-          gamepad.axes[3]
-        ),
+    servo2Axis: -axisValue(
+        gamepad.axes[3]
+    ),
 
-        buttons
-      };
-    }
+    // Afterburner L2.
+    boost,
+
+    buttons
+};
 
 
     // ==================================================
@@ -331,12 +363,16 @@
         servo1Axis: 0,
         servo2Axis: 0,
 
+        boost: 0,
+
         buttons: {
-          cross: false,
-          circle: false,
-          square: false,
-          triangle: false,
-          l1: false
+            cross: false,
+            circle: false,
+            square: false,
+            triangle: false,
+            l1: false,
+            r1: false
+        
         }
       };
     }
