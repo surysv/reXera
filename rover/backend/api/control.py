@@ -1,19 +1,23 @@
-"""WebSocket de control + estado + configuración.
+"""WebSocket de control y endpoints REST de estado/configuración.
 
-Protocolo del WebSocket (JSON, un objeto por mensaje):
+Mensajes cliente -> servidor:
+    {"type": "request_control"}
+    {"type": "release_control"}
+    {"type": "move", "x": -100..100, "y": -100..100, "boost": 0..1}
+    {"type": "stop"}
+    {"type": "servo_set", "servo": 1|2, "angle": int}
+    {"type": "servo_sequence", "wait_ms": int}
+    {"type": "servo_home"}
+    {"type": "servo_home_one", "servo": 1|2}
+    {"type": "servo_cancel"}
+    {"type": "led_random"}
 
-  cliente -> servidor
-    {"type": "request_control"}          pedir el control de movimiento
-    {"type": "release_control"}          liberarlo (envía 0,0)
-    {"type": "move", "x": -100..100, "y": -100..100}   solo si eres el dueño
-    {"type": "stop"}                     (0,0) inmediato; lo puede enviar cualquiera
+Mensajes servidor -> cliente:
+    hello, state, denied, error, servo_accepted, led_accepted,
+    move_error y stop_accepted.
 
-  servidor -> cliente
-    {"type": "hello", "id": "...", "send_rate_hz": 20}
-    {"type": "state", "clients": n, "is_owner": bool, "owner_present": bool,
-     "max_speed": 60, "output": {"x": 0, "y": 0}, "watchdog_trips": 0}
-    {"type": "denied", "reason": "occupied"}
-    {"type": "error", "detail": "..."}
+La conducción, los servos y los efectos decorativos requieren el control
+exclusivo. STOP puede enviarlo cualquier cliente conectado.
 """
 from __future__ import annotations
 
@@ -22,249 +26,275 @@ import json
 import logging
 import time
 import uuid
+from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
 from ..config import merge_settings, save_settings
 from ..controllers.serial_controller import PROTOCOLS, list_serial_ports
+from ..motion import sanitize_boost, sanitize_xy
 
 log = logging.getLogger(__name__)
 router = APIRouter()
 
-# ======================================================
-# HUB DE CLIENTES WEBSOCKET
-# ======================================================
-class Hub:
-    """Conexiones WebSocket abiertas y difusión del estado."""
 
-    def __init__(self, motion):
+class Hub:
+    """Gestiona clientes y difunde el estado sin acumular tareas de broadcast."""
+
+    def __init__(self, motion: Any) -> None:
         self.motion = motion
         self.conns: dict[str, WebSocket] = {}
+        self._broadcast_pending = False
         self._tasks: set[asyncio.Task] = set()
 
     async def broadcast(self) -> None:
+        # Enviar secuencialmente a cada cliente; un cliente desconectado no
+        # debe impedir que los demás reciban el estado.
         for cid, ws in list(self.conns.items()):
             try:
                 await ws.send_json({"type": "state", **self.motion.snapshot(cid)})
-            except Exception:  # cliente caído: su handler limpiará
-                pass
+            except (RuntimeError, WebSocketDisconnect, OSError):
+                # El handler del cliente se encargará de limpiar la conexión.
+                continue
+            except Exception:
+                log.debug("No se pudo difundir estado a %s", cid, exc_info=True)
+
+    async def _broadcast_once(self) -> None:
+        try:
+            # Agrupar varios cambios producidos en el mismo ciclo del event loop.
+            await asyncio.sleep(0)
+            await self.broadcast()
+        finally:
+            self._broadcast_pending = False
 
     def schedule_broadcast(self) -> None:
         try:
-            task = asyncio.get_running_loop().create_task(self.broadcast())
-        except RuntimeError:  # sin bucle (tests síncronos)
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            # Puede ocurrir en pruebas unitarias síncronas.
             return
+
+        if self._broadcast_pending:
+            return
+
+        self._broadcast_pending = True
+        task = loop.create_task(self._broadcast_once())
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
-# ======================================================
-# WEBSOCKET DE CONTROL
-# ======================================================
+
+async def _send_error(ws: WebSocket, detail: str) -> None:
+    await ws.send_json({"type": "error", "detail": detail})
+
+
+async def _handle_actuator_command(
+    ws: WebSocket,
+    st: Any,
+    kind: str,
+    msg: dict[str, Any],
+) -> None:
+    """Valida y envía una orden no relacionada con el movimiento."""
+    serial = st.serial
+
+    try:
+        if kind == "servo_set":
+            servo = msg.get("servo")
+            angle = msg.get("angle")
+            sent = serial.set_servo(servo, angle)
+            detail = {"servo": servo, "angle": angle}
+
+        elif kind == "servo_sequence":
+            wait_ms = msg.get("wait_ms", 1000)
+            sent = serial.start_servo_sequence(wait_ms)
+            detail = {"wait_ms": wait_ms}
+
+        elif kind == "servo_home":
+            sent = serial.home_servos()
+            detail = {}
+
+        elif kind == "servo_home_one":
+            servo = msg.get("servo")
+            sent = serial.home_servo(servo)
+            detail = {"servo": servo}
+
+        elif kind == "servo_cancel":
+            sent = serial.cancel_servo_sequence()
+            detail = {}
+
+        elif kind == "led_random":
+            sent = serial.trigger_random_led_effect()
+            detail = {}
+
+        else:  # Defensa adicional: el router solo llama con tipos conocidos.
+            await _send_error(ws, f"comando de actuador desconocido: {kind!r}")
+            return
+
+    except (TypeError, ValueError) as exc:
+        await _send_error(ws, str(exc))
+        return
+
+    if not sent:
+        await _send_error(
+            ws,
+            serial.last_error or "no se pudo transmitir la orden al ESP32",
+        )
+        return
+
+    response_type = "led_accepted" if kind == "led_random" else "servo_accepted"
+    await ws.send_json({"type": response_type, "command": kind, **detail})
+
+
 @router.websocket("/ws/control")
 async def ws_control(ws: WebSocket) -> None:
     await ws.accept()
+
     st = ws.app.state
-    motion, hub = st.motion, st.hub
+    motion = st.motion
+    hub = st.hub
     cid = uuid.uuid4().hex[:8]
-    hub.conns[cid] = ws
-    await ws.send_json({"type": "hello", "id": cid, "send_rate_hz": st.settings.motion.send_rate_hz})
-    motion.connect(cid)
+    registered = False
+    move_error_reported = False
+
     try:
+        hub.conns[cid] = ws
+        motion.connect(cid)
+        registered = True
+
+        await ws.send_json({
+            "type": "hello",
+            "id": cid,
+            "send_rate_hz": st.settings.motion.send_rate_hz,
+        })
+
         while True:
             raw = await ws.receive_text()
+
             try:
                 msg = json.loads(raw)
-                kind = msg["type"]
-            except (ValueError, KeyError, TypeError):
-                await ws.send_json({"type": "error", "detail": "mensaje JSON inválido"})
+            except (json.JSONDecodeError, TypeError, ValueError):
+                await _send_error(ws, "mensaje JSON inválido")
                 continue
 
-            # ------------------------------------------
-            # MOVIMIENTO
-            # ------------------------------------------
+            if not isinstance(msg, dict):
+                await _send_error(ws, "el mensaje debe ser un objeto JSON")
+                continue
+
+            kind = msg.get("type")
+            if not isinstance(kind, str) or not kind:
+                await _send_error(ws, "falta un campo 'type' válido")
+                continue
+
+            # ----------------------------------------------------------
+            # MOVIMIENTO: propietario exclusivo y heartbeat continuo.
+            # ----------------------------------------------------------
             if kind == "move":
+                if cid != motion.owner:
+                    await ws.send_json({
+                        "type": "denied",
+                        "reason": "control_required",
+                    })
+                    continue
 
-              motion.move(
-                  cid,
-                  msg.get("x"),
-                  msg.get("y"),
-                  msg.get("boost", 0.0)
-            )
-              
-            # ------------------------------------------
-            # STOP
-            # ------------------------------------------
+                # Validar aquí para devolver errores de entrada concretos.
+                # MotionManager vuelve a validar antes de aplicar la orden.
+                try:
+                    x, y = sanitize_xy(msg.get("x"), msg.get("y"))
+                    boost = sanitize_boost(msg.get("boost", 0.0))
+                except ValueError as exc:
+                    await _send_error(ws, str(exc))
+                    continue
+
+                sent = motion.move(cid, x, y, boost)
+
+                # No mandar un error en cada tick (40 Hz) si se pierde el
+                # USB. Se informa una vez y se limpia el aviso al recuperar.
+                if not sent and not move_error_reported:
+                    await ws.send_json({
+                        "type": "move_error",
+                        "detail": st.serial.last_error or "orden de movimiento no transmitida",
+                    })
+                    move_error_reported = True
+                elif sent:
+                    move_error_reported = False
+
+            # ----------------------------------------------------------
+            # STOP: disponible a cualquier cliente conectado.
+            # ----------------------------------------------------------
             elif kind == "stop":
-                motion.stop(cid)
+                stopped = motion.stop(cid)
+                if stopped:
+                    await ws.send_json({"type": "stop_accepted"})
+                else:
+                    await _send_error(
+                        ws,
+                        st.serial.last_error or "no se pudo transmitir STOP al ESP32",
+                    )
 
-            # ------------------------------------------
-            # PEDIR CONTROL
-            # ------------------------------------------
+            # ----------------------------------------------------------
+            # SOLICITAR CONTROL.
+            # ----------------------------------------------------------
             elif kind == "request_control":
                 if not motion.request_control(cid):
-                    await ws.send_json({"type": "denied", "reason": "occupied"})
+                    await ws.send_json({
+                        "type": "denied",
+                        "reason": "occupied",
+                    })
 
-            # ------------------------------------------
-            # LIBERAR CONTROL
-            # ------------------------------------------
+            # ----------------------------------------------------------
+            # LIBERAR CONTROL.
+            # ----------------------------------------------------------
             elif kind == "release_control":
-                motion.release_control(cid)
+                if not motion.release_control(cid):
+                    await ws.send_json({
+                        "type": "denied",
+                        "reason": "not_owner",
+                    })
 
-          
-            # ------------------------------------------
-            # CONTROL DE SERVOS
-            # ------------------------------------------
-
+            # ----------------------------------------------------------
+            # SERVOS Y LEDS: requieren ser propietario.
+            # ----------------------------------------------------------
             elif kind in {
                 "servo_set",
                 "servo_sequence",
                 "servo_home",
                 "servo_home_one",
                 "servo_cancel",
-                "led_random"
+                "led_random",
             }:
-
-                # Requiere propietario del control.
                 if cid != motion.owner:
-
                     await ws.send_json({
                         "type": "denied",
-                        "reason": "control_required"
+                        "reason": "control_required",
                     })
-
                     continue
 
-                try:
+                await _handle_actuator_command(ws, st, kind, msg)
 
-                    # SERVO INDIVIDUAL
-                    if kind == "servo_set":
-
-                        servo = msg.get("servo")
-                        angle = msg.get("angle")
-
-                        sent = st.serial.set_servo(
-                            servo,
-                            angle
-                        )
-
-                        detail = {
-                            "servo": servo,
-                            "angle": angle
-                        }
-
-
-                    # SECUENCIA AUTOMÁTICA
-                    elif kind == "servo_sequence":
-
-                        wait_ms = msg.get(
-                            "wait_ms",
-                            1000
-                        )
-
-                        sent = st.serial.start_servo_sequence(
-                            wait_ms
-                        )
-
-                        detail = {
-                            "wait_ms": wait_ms
-                        }
-
-
-                    # HOME GENERAL
-                    elif kind == "servo_home":
-
-                        sent = st.serial.home_servos()
-
-                        detail = {}
-
-
-                    # HOME INDIVIDUAL
-                    elif kind == "servo_home_one":
-
-                        servo = msg.get("servo")
-
-                        sent = st.serial.home_servo(
-                            servo
-                        )
-
-                        detail = {
-                            "servo": servo
-                        }
-
-
-                    # CANCELAR
-                    else:
-
-                       elif kind == "servo_cancel":
-
-                        sent = st.serial.cancel_servo_sequence()
-
-                         detail = {}
-
-                        else:
-
-                          # Efecto LED aleatorio.
-                          sent = st.serial.trigger_random_led_effect()
-
-                          detail = {}
-
-                except (
-                    TypeError,
-                    ValueError
-                ) as exc:
-
-                    await ws.send_json({
-                        "type": "error",
-                        "detail": str(exc)
-                    })
-
-                    continue
-
-
-                # ----------------------------------
-                # RESPUESTA
-                # ----------------------------------
-
-                if not sent:
-
-                    await ws.send_json({
-                        "type": "error",
-                        "detail": (
-                            st.serial.last_error
-                            or "no se pudo enviar la orden al ESP32"
-                        )
-                    })
-
-                else:
-
-                    response_type = (
-                    "led_accepted"
-                    if kind == "led_random"
-                    else "servo_accepted"
-                    )
-
-                  await ws.send_json({
-                  "type": response_type,
-                  "command": kind,
-                  **detail
-                  })
-
-
-            # ------------------------------------------
-            # MENSAJE DESCONOCIDO
-            # ------------------------------------------
+            # ----------------------------------------------------------
+            # MENSAJES DESCONOCIDOS.
+            # ----------------------------------------------------------
             else:
-                await ws.send_json({"type": "error", "detail": f"tipo desconocido: {kind!r}"})
+                await _send_error(ws, f"tipo desconocido: {kind!r}")
+
     except WebSocketDisconnect:
         pass
+    except Exception:
+        log.exception("Error inesperado en WebSocket de control (%s)", cid)
+        try:
+            await ws.close(code=1011, reason="internal control error")
+        except Exception:
+            pass
     finally:
         hub.conns.pop(cid, None)
-        motion.disconnect(cid)  # si era el dueño: (0,0)
+        if registered:
+            # Si era el propietario, MotionManager detiene y libera el rover.
+            motion.disconnect(cid)
 
-# ======================================================
-# ESTADO
-# ======================================================
+
+# ---------------------------------------------------------------------------
+# REST: estado
+# ---------------------------------------------------------------------------
 @router.get("/api/status")
 def status(request: Request) -> dict:
     st = request.app.state
@@ -279,16 +309,18 @@ def status(request: Request) -> dict:
         "protocols": sorted(PROTOCOLS),
     }
 
-# ======================================================
-# PUERTOS SERIE
-# ======================================================
+
+# ---------------------------------------------------------------------------
+# REST: puertos serie
+# ---------------------------------------------------------------------------
 @router.get("/api/serial/ports")
 def serial_ports() -> list[dict]:
     return list_serial_ports()
 
-# ======================================================
-# CONFIGURACIÓN
-# ======================================================
+
+# ---------------------------------------------------------------------------
+# REST: configuración
+# ---------------------------------------------------------------------------
 @router.get("/api/config")
 def get_config(request: Request) -> dict:
     return request.app.state.settings.model_dump()
@@ -296,24 +328,54 @@ def get_config(request: Request) -> dict:
 
 @router.put("/api/config")
 async def put_config(request: Request, patch: dict = Body(...)) -> dict:
-    """Cambio parcial, p. ej. {"motion": {"max_speed": 40}}. Valida todo antes de aplicar."""
+    """Aplica un parche parcial, valida y persiste la configuración."""
     st = request.app.state
+
+    if not isinstance(patch, dict):
+        raise HTTPException(status_code=422, detail="el cuerpo debe ser un objeto JSON")
+
     try:
         new = merge_settings(st.settings, patch)
     except ValidationError as exc:
-        detail = [{"field": ".".join(map(str, e["loc"])), "msg": e["msg"]} for e in exc.errors()]
+        detail = [
+            {
+                "field": ".".join(map(str, error["loc"])),
+                "msg": error["msg"],
+            }
+            for error in exc.errors()
+        ]
         raise HTTPException(status_code=422, detail=detail) from None
-    if new.serial.protocol not in PROTOCOLS:
-        raise HTTPException(422, detail=[{"field": "serial.protocol", "msg": "protocolo desconocido"}])
 
-    cam_changed = new.camera != st.settings.camera
-    st.settings = new
+    if new.serial.protocol not in PROTOCOLS:
+        raise HTTPException(
+            status_code=422,
+            detail=[{
+                "field": "serial.protocol",
+                "msg": "protocolo desconocido",
+            }],
+        )
+
+    camera_changed = new.camera != st.settings.camera
+
+    # Reconfigurar el controlador antes de publicar la nueva configuración.
+    try:
+        st.serial.reconfigure(
+            new.serial.port,
+            new.serial.baudrate,
+            new.serial.protocol,
+        )
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
     st.motion.set_max_speed(new.motion.max_speed)
     st.motion.set_max_turn_speed(new.motion.max_turn_speed)
-    st.motion.watchdog_s = new.motion.watchdog_ms / 1000
+    st.motion.watchdog_s = new.motion.watchdog_ms / 1000.0
     st.motion.control_timeout_s = new.motion.control_timeout_s
-    st.serial.reconfigure(new.serial.port, new.serial.baudrate, new.serial.protocol)
+
+    st.settings = new
     save_settings(new, st.config_path)
-    if cam_changed:
+
+    if camera_changed:
         await st.camera.restart()
+
     return new.model_dump()
