@@ -1510,6 +1510,15 @@ void setup() {
 
   // Inicializar los dos servos.
   servosInit();
+  lastCommandMs = millis();
+  lastMotorUpdate = millis();
+
+// Activar watchdog desde el arranque.
+// También protege las secuencias de servos si el ordenador
+// pierde conexión antes de enviar una orden de movimiento.
+
+  hasMotionHeartbeat = true;
+  watchdogTripped = false;
 
   // -------------------------
   // Startup message
