@@ -1069,12 +1069,13 @@ bool ledsUpdateDecorativeEffect() {
     throttle = 0;
     steering = 0;
 
+    
+    hardStopRequested = true;
     lastCommandMs = millis();
 
     hasMotionHeartbeat = true;
     watchdogTripped = false;
 
-    hardStopRequested = true;
 
     servosCancelSequence();
 
@@ -1377,17 +1378,75 @@ void loop() {
   // No utiliza delay().
   servosUpdate();
 
-  // ====================================================
-  // THROTTLE
-  // ====================================================
+  
+// ======================================================
+// THROTTLE
+// ======================================================
 
-  int velocidad = map(
+int velocidad = map(
     throttle,
     -100,
     100,
     -velocidadLinealMax,
     velocidadLinealMax
-  );
+);
+
+
+// ======================================================
+// STEERING
+// ======================================================
+
+int giro = map(
+    steering,
+    -100,
+    100,
+    -velocidadGiroMax,
+    velocidadGiroMax
+);
+
+
+// ======================================================
+// DIFFERENTIAL MIX
+// ======================================================
+
+// Objetivo de velocidad para cada lado.
+int izquierdaObjetivo =
+    velocidad + giro;
+
+int derechaObjetivo =
+    velocidad - giro;
+
+
+// ======================================================
+// NORMALIZE MOTOR OUTPUT
+// ======================================================
+
+// Conservar proporción entre las ruedas.
+normalizeMotorCommands(
+    izquierdaObjetivo,
+    derechaObjetivo
+);
+
+
+// ======================================================
+// APPLY ACCELERATION / DECELERATION
+// ======================================================
+
+updateMotorRamp(
+    izquierdaObjetivo,
+    derechaObjetivo
+);
+
+
+// ======================================================
+// CURRENT MOTOR SPEED
+// ======================================================
+
+int izquierda =
+    velocidadActualIzquierda;
+
+int derecha =
+    velocidadActualDerecha;
 
 
   // ====================================================
