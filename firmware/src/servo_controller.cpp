@@ -2,6 +2,7 @@
 
 #include <driver/mcpwm.h>
 #include <driver/gpio.h>
+#include <esp_err.h>
 
 namespace {
 
@@ -142,6 +143,53 @@ void servosInit() {
   writeServo(1, SERVO1_HOME_ANGLE);
   writeServo(2, SERVO2_HOME_ANGLE);
 
+  // Iniciar la generación PWM del servo 1.
+
+  if (
+      mcpwm_start(
+          MCPWM_UNIT_0,
+          MCPWM_TIMER_0
+      ) != ESP_OK
+  ) {
+
+      hardwareReady = false;
+
+      Serial.println(
+          "ERROR,SERVO1_MCPWM_START"
+      );
+
+      return;
+  }
+
+
+// Iniciar la generación PWM del servo 2.
+
+  if (
+      mcpwm_start(
+          MCPWM_UNIT_0,
+          MCPWM_TIMER_1
+      ) != ESP_OK
+  ) {
+
+    // Si falla el segundo temporizador,
+    // detener el primero para evitar una inicialización parcial.
+
+      mcpwm_stop(
+          MCPWM_UNIT_0,
+          MCPWM_TIMER_0
+      );
+
+      hardwareReady = false;
+
+      Serial.println(
+          "ERROR,SERVO2_MCPWM_START"
+      );
+
+      return;
+  }
+
+  Serial.println("SERVOS_READY");
+  
   sequenceState = SEQ_IDLE;
 }
 
