@@ -23,6 +23,11 @@
 
     suspended: false,
 
+    // Tras STOP, pérdida de foco o cambio de controlador,
+    // exigir que los mandos vuelvan a neutro antes de reanudar.
+    stopLatched: false,
+    resumeBlocked: false,
+
     servoAngles: {
       1: 0,
       2: 0
@@ -48,7 +53,16 @@
   // ====================================================
   /* ---------- WebSocket ---------- */
   function send(obj) {
-    if (S.open) S.ws.send(JSON.stringify(obj));
+    if (
+      S.open &&
+      S.ws &&
+      S.ws.readyState === WebSocket.OPEN
+    ) {
+      S.ws.send(JSON.stringify(obj));
+      return true;
+    }
+
+    return false;
   }
 
   function connect() {
@@ -57,32 +71,74 @@
     S.ws = ws;
     ws.onopen = () => { S.open = true; render(); };
     ws.onclose = () => {
-      S.open = false; S.isOwner = false; S.ownerPresent = false;
+      S.open = false;
+      S.isOwner = false;
+      S.ownerPresent = false;
+      S.stopLatched = true;
+      S.resumeBlocked = true;
       joy.setEnabled(false);
-      S.servoAngles = {
-        1: 0,
-        2: 0
-      };
+      updateBoostStatus(0);
       render();
-      setTimeout(connect, 1000); // el backend ya paró el rover al ver cerrarse el socket
+      // El backend también libera al propietario y ordena parar al detectar
+      // la desconexión. El navegador no reanuda el control automáticamente.
+      setTimeout(connect, 1000);
     };
-    ws.onmessage = (ev) => {
-      const m = JSON.parse(ev.data);
-      if (m.type === "hello") { setRate(m.send_rate_hz); }
-      else if (m.type === "state") { S.state = m; S.isOwner = m.is_owner; S.ownerPresent = m.owner_present; render(); }
-      else if (m.type === "denied") { flash("Otro cliente tiene el control ahora mismo."); }
-      else if (m.type === "servo_accepted") {
 
-        $("servo-msg").textContent =
-          `Orden aceptada: ${m.command}.`;
+    ws.onmessage = (ev) => {
+      let m;
+      try {
+        m = JSON.parse(ev.data);
+      } catch (_) {
+        flash("El servidor envió un mensaje no válido.");
+        return;
+      }
+
+      if (m.type === "hello") {
+        setRate(m.send_rate_hz);
+      }
+      else if (m.type === "state") {
+        const wasOwner = S.isOwner;
+        S.state = m;
+        S.isOwner = m.is_owner;
+        S.ownerPresent = m.owner_present;
+
+        if (!wasOwner && S.isOwner) {
+          // Tras adquirir el control, exigir sticks y gatillo en neutro.
+          S.stopLatched = true;
+          S.resumeBlocked = true;
+        }
+
+        if (wasOwner && !S.isOwner) {
+          S.stopLatched = true;
+          S.resumeBlocked = true;
+          joy.reset();
+          updateBoostStatus(0);
+        }
+
+        render();
+      }
+      else if (m.type === "denied") {
+        flash(
+          m.reason === "control_required"
+            ? "Solicita el control para utilizar esta función."
+            : "Otro cliente tiene el control ahora mismo."
+        );
+      }
+      else if (m.type === "servo_accepted") {
+        $("servo-msg").textContent = `Orden aceptada: ${m.command}.`;
       }
       else if (m.type === "led_accepted") {
-
-    flash(
-        "Efecto LED decorativo aleatorio activado."
-    );
-}
-      else if (m.type === "error") { flash(m.detail); }
+        flash("Efecto LED decorativo aleatorio activado.");
+      }
+      else if (m.type === "stop_accepted") {
+        flash("Parada transmitida al ESP32.");
+      }
+      else if (m.type === "move_error") {
+        flash(m.detail || "No se pudo transmitir el movimiento.");
+      }
+      else if (m.type === "error") {
+        flash(m.detail || "Error del servidor.");
+      }
     };
   }
   
@@ -100,54 +156,43 @@
   // GAMEPAD
   // ====================================================
 
-  const gamepad = new GamepadController(
-    (status) => {
+  const gamepad = new GamepadController((status) => {
+    const wasConnected = S.gamepadConnected;
 
-      S.gamepadConnected =
-        !!status.connected &&
-        !!status.supported;
+    S.gamepadConnected = Boolean(
+      status.connected && status.supported
+    );
 
-      $("gamepad-status").textContent = status.text;
+    $("gamepad-status").textContent = status.text;
+    $("gamepad-status").classList.toggle(
+      "bad",
+      Boolean(status.connected && !status.supported)
+    );
 
-      $("gamepad-status").classList.toggle(
-        "bad",
-        !!status.connected && !status.supported
-      );
-
-      const option = $(
-        "input-source"
-      ).querySelector(
-        'option[value="gamepad"]'
-      );
-
-      option.disabled = !S.gamepadConnected;
-
-
-      // Si se desconecta el mando mientras conduce,
-      // recuperar el joystick web y parar.
-      if (
-        !S.gamepadConnected &&
-        S.inputSource === "gamepad"
-      ) {
-
-        S.inputSource = "web";
-
-        $("input-source").value = "web";
-
-        joy.reset();
-
-        send({
-          type: "stop"
-        });
-
-        flash(
-          "El mando se ha desconectado. Se ha detenido el rover."
-        );
-      }
-
-      render();
+    const gamepadOption = $("input-source").querySelector(
+      'option[value="gamepad"]'
+    );
+    if (gamepadOption) {
+      gamepadOption.disabled = !S.gamepadConnected;
     }
-  );
+
+    if (
+      wasConnected &&
+      !S.gamepadConnected &&
+      S.inputSource === "gamepad"
+    ) {
+      S.inputSource = "web";
+      $("input-source").value = "web";
+      S.stopLatched = true;
+      S.resumeBlocked = true;
+      joy.reset();
+      updateBoostStatus(0);
+      send({ type: "stop" });
+      flash("El mando se ha desconectado. Se ha solicitado STOP.");
+    }
+
+    render();
+  });
 
 
   // ====================================================
@@ -164,6 +209,40 @@
     1: 120,
     2: 90
   };
+
+
+  function updateBoostStatus(boost) {
+    const element = $("boost-status");
+    if (!element) return;
+
+    const value = Number.isFinite(boost)
+      ? Math.max(0, Math.min(1, boost))
+      : 0;
+
+    element.textContent = value > 0.005
+      ? `AFTERBURNER L2: ${Math.round(value * 100)} %`
+      : "AFTERBURNER L2: desactivado";
+
+    element.classList.toggle("boost-active", value > 0.05);
+  }
+
+  function activeInputIsNeutral(gp, suspended) {
+    if (suspended) return false;
+
+    if (S.inputSource === "gamepad") {
+      return Boolean(
+        gp.connected &&
+        gp.supported &&
+        Math.abs(gp.x) <= 2 &&
+        Math.abs(gp.y) <= 2 &&
+        Math.abs(gp.servo1Axis) <= 0.05 &&
+        Math.abs(gp.servo2Axis) <= 0.05 &&
+        gp.boost <= 0.01
+      );
+    }
+
+    return Math.abs(joy.x) <= 2 && Math.abs(joy.y) <= 2;
+  }
 
 
   // ====================================================
@@ -224,81 +303,43 @@
   // ====================================================
 
   function handleGamepadButtons(gp) {
+    if (!gp.connected || !gp.supported) return;
 
-    if (
-      !gp.connected ||
-      !gp.supported
-    ) {
-      return;
-    }
-
-
-    // X:
-    // Pedir o liberar control.
-
+    // X: solicitar o liberar control.
     if (gp.buttons.cross) {
-
-      send({
-        type: S.isOwner
-          ? "release_control"
-          : "request_control"
-      });
-    }
-
-
-    // CÍRCULO:
-    // STOP.
-
-    if (gp.buttons.circle) {
-
-      joy.reset();
-
-      send({
-        type: "stop"
-      });
-    }
-
-
-    if (!S.isOwner) {
-      return;
-    }
-
-
-    // TRIÁNGULO:
-    // Secuencia automática.
-
-    if (gp.buttons.triangle) {
-
-      const wait = Number(
-        $("servo-sequence-wait").value
-      );
-
-      if (
-        Number.isInteger(wait) &&
-        wait >= 0 &&
-        wait <= 60000
-      ) {
-
-        send({
-          type: "servo_sequence",
-          wait_ms: wait
-        });
-
-        $("servo-msg").textContent =
-          "Secuencia automática solicitada desde el mando.";
+      if (S.isOwner) {
+        S.stopLatched = true;
+        S.resumeBlocked = true;
+        send({ type: "release_control" });
+      } else {
+        S.stopLatched = true;
+        S.resumeBlocked = true;
+        send({ type: "request_control" });
       }
     }
 
+    // Círculo: parada desde cualquier cliente conectado.
+    if (gp.buttons.circle) {
+      S.stopLatched = true;
+      joy.reset();
+      updateBoostStatus(0);
+      send({ type: "stop" });
+    }
 
-    // CUADRADO:
-    // Ambos servos a origen.
+    if (!S.isOwner) return;
 
+    // Triángulo: secuencia automática de servos.
+    if (gp.buttons.triangle) {
+      const wait = Number($("servo-sequence-wait").value);
+      if (Number.isInteger(wait) && wait >= 0 && wait <= 60000) {
+        send({ type: "servo_sequence", wait_ms: wait });
+        $("servo-msg").textContent = "Secuencia automática solicitada desde el mando.";
+      }
+    }
+
+    // Cuadrado: ambos servos a origen.
     if (gp.buttons.square) {
-
-      send({
-        type: "servo_home"
-      });
-
+      send({ type: "servo_home" });
       setServoDisplay(1, 0);
       setServoDisplay(2, 0);
     }
@@ -309,25 +350,17 @@
 // ====================================================
 
 function handleRandomLedButton(gp) {
+  if (
+    !gp.connected ||
+    !gp.supported ||
+    !gp.buttons.l1 ||
+    !S.isOwner
+  ) {
+    return;
+  }
 
-    if (
-        !gp.connected ||
-        !gp.supported ||
-        !gp.buttons.l1 ||
-        !S.isOwner
-    ) {
-
-        return;
-    }
-
-    // Solicitar un efecto aleatorio al ESP32.
-    send({
-        type: "led_random"
-    });
-
-    flash(
-        "Solicitado un efecto LED decorativo aleatorio."
-    );
+  send({ type: "led_random" });
+  flash("Solicitado un efecto LED decorativo aleatorio.");
 }
 
 
@@ -336,212 +369,123 @@ function handleRandomLedButton(gp) {
   // ====================================================
 
   function setRate(hz) {
+    const safeRate = Number.isFinite(Number(hz))
+      ? Math.max(5, Math.min(50, Number(hz)))
+      : 20;
 
-    S.rate = hz;
-
+    S.rate = safeRate;
     clearInterval(timer);
-
     lastControlTick = performance.now();
 
-    // Este temporizador mantiene el heartbeat
-    // y lee el mando a la frecuencia configurada.
+    timer = setInterval(() => {
+      const now = performance.now();
+      const dt = Math.max(0, Math.min(0.1, (now - lastControlTick) / 1000));
+      lastControlTick = now;
 
-    timer = setInterval(
-      () => {
+      const gp = gamepad.poll();
 
-        const now = performance.now();
+      // L1 funciona también cuando se conduce con el joystick web.
+      handleRandomLedButton(gp);
 
-        const dt = Math.max(
-          0,
-          Math.min(
-            0.1,
-            (now - lastControlTick) / 1000
-          )
-        );
+      // Las restantes acciones de botones requieren seleccionar el gamepad.
+      if (S.inputSource === "gamepad") {
+        handleGamepadButtons(gp);
+      }
 
-        lastControlTick = now;
+      if (!S.isOwner) {
+        updateBoostStatus(0);
+        return;
+      }
 
+      const suspended = S.suspended || document.hidden;
+      let input = { x: 0, y: 0 };
 
-        // Leer mando físico.
-        const gp = gamepad.poll();
+      if (!suspended && S.inputSource === "gamepad" && gp.connected && gp.supported) {
+        input = { x: gp.x, y: gp.y };
+      } else if (!suspended && S.inputSource === "web") {
+        input = { x: joy.x, y: joy.y };
+      }
 
-// L1 funciona independientemente de la fuente
-// de conducción seleccionada.
-handleRandomLedButton(gp);
+      let boost = (
+        !suspended &&
+        S.inputSource === "gamepad" &&
+        gp.connected &&
+        gp.supported
+      ) ? gp.boost : 0;
 
-// El resto de botones sigue dependiendo de
-// tener seleccionado el mando como controlador.
-if (S.inputSource === "gamepad") {
+      // Después de STOP, pérdida de foco, adquisición de control o cambio
+      // de mando, mantener salida neutra hasta que todas las entradas activas
+      // vuelvan al centro y L2 quede liberado.
+      const controlBlocked = S.stopLatched || S.resumeBlocked;
+      if (controlBlocked) {
+        input = { x: 0, y: 0 };
+        boost = 0;
 
-    handleGamepadButtons(gp);
-}
+        if (activeInputIsNeutral(gp, suspended)) {
+          S.stopLatched = false;
+          S.resumeBlocked = false;
+        }
+      }
 
+      $("val-x").textContent = input.x;
+      $("val-y").textContent = input.y;
 
-        if (!S.isOwner) {
-          return;
+      // Heartbeat continuo: 0,0 también mantiene vivo el control.
+      send({
+        type: "move",
+        x: input.x,
+        y: input.y,
+        boost
+      });
+
+      updateBoostStatus(boost);
+
+      // El stick derecho controla los servos solo cuando no hay una
+      // parada enclavada y el mando está activo.
+      if (
+        !controlBlocked &&
+        S.inputSource === "gamepad" &&
+        gp.connected &&
+        gp.supported &&
+        !suspended
+      ) {
+        const next1 = S.servoAngles[1] +
+          gp.servo1Axis * SERVO_RATE_DEG_PER_SECOND * dt;
+        const next2 = S.servoAngles[2] +
+          gp.servo2Axis * SERVO_RATE_DEG_PER_SECOND * dt;
+
+        const rounded1 = Math.round(next1);
+        const rounded2 = Math.round(next2);
+
+        if (rounded1 !== S.servoAngles[1]) {
+          sendServo(1, rounded1);
         }
 
-
-        // Si la ventana pierde el foco,
-        // enviar valores neutros.
-
-        const suspended =
-          S.suspended ||
-          document.hidden;
-
-
-        let input;
-
-
-        if (
-          S.inputSource === "gamepad" &&
-          gp.connected &&
-          gp.supported &&
-          !suspended
-        ) {
-
-          input = {
-            x: gp.x,
-            y: gp.y
-          };
+        if (rounded2 !== S.servoAngles[2]) {
+          sendServo(2, rounded2);
         }
-
-        else if (
-          S.inputSource === "web" &&
-          !suspended
-        ) {
-
-          input = {
-            x: joy.x,
-            y: joy.y
-          };
-        }
-
-        else {
-
-          input = {
-            x: 0,
-            y: 0
-          };
-        }
-
-
-        // Actualizar indicadores.
-        $("val-x").textContent = input.x;
-        $("val-y").textContent = input.y;
-
-
-        // HEARTBEAT DE MOVIMIENTO.
-         // ==================================================
-         // AFTERBURNER L2
-         // ==================================================
-
-const boost = (
-    S.inputSource === "gamepad" &&
-    gp.connected &&
-    gp.supported &&
-    !suspended
-)
-    ? gp.boost
-    : 0;
-
-
-// ==================================================
-// ENVIAR MOVIMIENTO
-// ==================================================
-
-send({
-
-    type: "move",
-
-    x: input.x,
-
-    y: input.y,
-
-    boost: boost
-});
-
-
-// ==================================================
-// INDICADOR VISUAL
-// ==================================================
-
-const boostStatus = $("boost-status");
-
-if (boostStatus) {
-
-    boostStatus.textContent = boost > 0
-        ? `AFTERBURNER L2: ${Math.round(boost * 100)} %`
-        : "AFTERBURNER L2: desactivado";
-
-    boostStatus.classList.toggle(
-        "boost-active",
-        boost > 0.05
-    );
-}
-
-
-        // --------------------------------------------
-        // CONTROL ANALÓGICO DE SERVOS
-        // --------------------------------------------
-
-        if (
-          S.inputSource === "gamepad" &&
-          gp.connected &&
-          gp.supported &&
-          !suspended
-        ) {
-
-          const next1 =
-            S.servoAngles[1] +
-            gp.servo1Axis *
-            SERVO_RATE_DEG_PER_SECOND *
-            dt;
-
-          const next2 =
-            S.servoAngles[2] +
-            gp.servo2Axis *
-            SERVO_RATE_DEG_PER_SECOND *
-            dt;
-
-
-          const rounded1 = Math.round(next1);
-          const rounded2 = Math.round(next2);
-
-
-          if (rounded1 !== S.servoAngles[1]) {
-
-            sendServo(
-              1,
-              rounded1
-            );
-          }
-
-
-          if (rounded2 !== S.servoAngles[2]) {
-
-            sendServo(
-              2,
-              rounded2
-            );
-          }
-        }
-
-      },
-
-      1000 / hz
-    );
+      }
+    }, 1000 / safeRate);
   }
 
   // ====================================================
   // BOTÓN STOP WEB
   // ====================================================
-  $("btn-stop").addEventListener("click", () => { joy.reset(); send({ type: "stop" }); });
+  $("btn-stop").addEventListener("click", () => {
+    S.stopLatched = true;
+    joy.reset();
+    updateBoostStatus(0);
+    send({ type: "stop" });
+  });
 
   // ====================================================
   // PEDIR / LIBERAR CONTROL
   // ====================================================
-  $("btn-control").addEventListener("click", () => send({ type: S.isOwner ? "release_control" : "request_control" }));
+  $("btn-control").addEventListener("click", () => {
+    S.stopLatched = true;
+    S.resumeBlocked = true;
+    send({ type: S.isOwner ? "release_control" : "request_control" });
+  });
 
   // ====================================================
   // CAMBIO DE FUENTE DE CONTROL
@@ -552,12 +496,17 @@ if (boostStatus) {
 
       S.inputSource = event.target.value;
 
+      S.stopLatched = true;
+      S.resumeBlocked = true;
+
       joy.reset();
+      updateBoostStatus(0);
 
       send({
         type: "move",
         x: 0,
-        y: 0
+        y: 0,
+        boost: 0
       });
 
       render();
@@ -705,8 +654,11 @@ if (boostStatus) {
     () => {
 
       S.suspended = true;
+      S.stopLatched = true;
+      S.resumeBlocked = true;
 
       joy.reset();
+      updateBoostStatus(0);
 
       if (S.isOwner) {
 
@@ -734,8 +686,11 @@ if (boostStatus) {
       if (document.hidden) {
 
         S.suspended = true;
+        S.stopLatched = true;
+        S.resumeBlocked = true;
 
         joy.reset();
+        updateBoostStatus(0);
 
         if (S.isOwner) {
 
@@ -784,11 +739,21 @@ if (boostStatus) {
     const btn = $("btn-control");
     btn.textContent = S.isOwner ? "Liberar control" : "Pedir control";
     btn.disabled = !S.open || (!S.isOwner && S.ownerPresent);
-    joy.setEnabled(S.open && S.isOwner);
+    joy.setEnabled(
+      S.open &&
+      S.isOwner &&
+      S.inputSource === "web"
+    );
 
-        $("input-source").disabled = !S.open;
-
+    $("input-source").disabled = !S.open;
     $("input-source").value = S.inputSource;
+
+    const gamepadOption = $("input-source").querySelector(
+      'option[value="gamepad"]'
+    );
+    if (gamepadOption) {
+      gamepadOption.disabled = !S.gamepadConnected;
+    }
 
 
     // Activar/desactivar controles de servos.
@@ -887,7 +852,7 @@ if (boostStatus) {
         stat("Dirección IP", esc(w.ip), `http://${esc(w.ip)}:${location.port || 80}`),
         stat("Clientes conectados", m.clients),
         stat("Control de movimiento", S.isOwner ? "Lo tienes tú" : S.ownerPresent ? "Ocupado" : "Libre",
-             `Salida: ${m.output.x},${m.output.y} · velocidad máx. ${m.max_speed}% · watchdog: ${m.watchdog_trips} paros`,
+             `Salida: ${m.output.x},${m.output.y} · avance ${m.max_speed}% · giro ${m.max_turn_speed ?? m.max_speed}% · watchdog: ${m.watchdog_trips} paros`,
              S.ownerPresent ? "warn" : "ok"),
       ].join("");
     } catch (e) {
