@@ -692,7 +692,17 @@ class SerialController:
     # PARAR MOTORES
     # ----------------------------------
     def stop(self) -> bool:
-        return self.send(0, 0)
+
+    """Envía STOP dedicado para parada inmediata."""
+
+    ok = self._write_frame(
+        b"STOP\n"
+    )
+
+    if ok:
+        self.last_sent = (0, 0)
+
+    return ok
 
     # ----------------------------------
     # LEER RESPUESTAS DEL ESP32
