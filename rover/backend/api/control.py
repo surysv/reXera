@@ -209,27 +209,48 @@ async def ws_control(ws: WebSocket) -> None:
 
                 # No mandar un error en cada tick (40 Hz) si se pierde el
                 # USB. Se informa una vez y se limpia el aviso al recuperar.
-                if not sent and not move_error_reported:
-                    await ws.send_json({
-                        "type": "move_error",
-                        "detail": st.serial.last_error or "orden de movimiento no transmitida",
-                    })
-                    move_error_reported = True
-                elif sent:
-                    move_error_reported = False
+                if not sent:
+
+                    detail = (
+                    st.serial.last_error
+                    or "orden de movimiento no transmitida"
+                )
+
+    # Parar y revocar el propietario.
+                 motion.stop(cid)
+
+                if not move_error_reported:
+
+                        await ws.send_json({
+                     "type": "move_error",
+                    "detail": detail
+                })
+
+            move_error_reported = True
+
+        else:
+
+            move_error_reported = False
 
             # ----------------------------------------------------------
             # STOP: disponible a cualquier cliente conectado.
             # ----------------------------------------------------------
             elif kind == "stop":
                 stopped = motion.stop(cid)
-                if stopped:
-                    await ws.send_json({"type": "stop_accepted"})
-                else:
-                    await _send_error(
-                        ws,
-                        st.serial.last_error or "no se pudo transmitir STOP al ESP32",
-                    )
+
+            if stopped:
+
+            await ws.send_json({
+                "type": "stop_accepted"
+            })
+
+        else:
+
+            await _send_error(
+                ws,
+                st.serial.last_error
+                or "no se pudo transmitir STOP al ESP32"
+        )
 
             # ----------------------------------------------------------
             # SOLICITAR CONTROL.
