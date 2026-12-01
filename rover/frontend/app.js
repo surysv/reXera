@@ -432,11 +432,53 @@ if (S.inputSource === "gamepad") {
 
 
         // HEARTBEAT DE MOVIMIENTO.
-        send({
-          type: "move",
-          x: input.x,
-          y: input.y
-        });
+         // ==================================================
+         // AFTERBURNER L2
+         // ==================================================
+
+const boost = (
+    S.inputSource === "gamepad" &&
+    gp.connected &&
+    gp.supported &&
+    !suspended
+)
+    ? gp.boost
+    : 0;
+
+
+// ==================================================
+// ENVIAR MOVIMIENTO
+// ==================================================
+
+send({
+
+    type: "move",
+
+    x: input.x,
+
+    y: input.y,
+
+    boost: boost
+});
+
+
+// ==================================================
+// INDICADOR VISUAL
+// ==================================================
+
+const boostStatus = $("boost-status");
+
+if (boostStatus) {
+
+    boostStatus.textContent = boost > 0
+        ? `AFTERBURNER L2: ${Math.round(boost * 100)} %`
+        : "AFTERBURNER L2: desactivado";
+
+    boostStatus.classList.toggle(
+        "boost-active",
+        boost > 0.05
+    );
+}
 
 
         // --------------------------------------------
