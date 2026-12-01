@@ -51,7 +51,7 @@ class MotionSection(_Section):
         le=100
     )
 
-    # Frecuencia de actualización del joystick.
+    # Frecuencia de actualización.
     send_rate_hz: int = Field(
         40,
         ge=5,
