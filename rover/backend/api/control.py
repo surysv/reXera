@@ -84,7 +84,13 @@ async def ws_control(ws: WebSocket) -> None:
             # MOVIMIENTO
             # ------------------------------------------
             if kind == "move":
-                motion.move(cid, msg.get("x"), msg.get("y"))
+
+              motion.move(
+                  cid,
+                  msg.get("x"),
+                  msg.get("y"),
+                  msg.get("boost", 0.0)
+            )
               
             # ------------------------------------------
             # STOP
@@ -303,6 +309,7 @@ async def put_config(request: Request, patch: dict = Body(...)) -> dict:
     cam_changed = new.camera != st.settings.camera
     st.settings = new
     st.motion.set_max_speed(new.motion.max_speed)
+    st.motion.set_max_turn_speed(new.motion.max_turn_speed)
     st.motion.watchdog_s = new.motion.watchdog_ms / 1000
     st.motion.control_timeout_s = new.motion.control_timeout_s
     st.serial.reconfigure(new.serial.port, new.serial.baudrate, new.serial.protocol)
