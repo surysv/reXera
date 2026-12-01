@@ -54,11 +54,12 @@ def create_app(settings: Settings | None = None, config_path: str | Path | None 
     serial.connect()
 
     motion = MotionManager(
-        serial,
-        max_speed=settings.motion.max_speed,
-        watchdog_s=settings.motion.watchdog_ms / 1000,
-        control_timeout_s=settings.motion.control_timeout_s,
-    )
+    serial,
+    max_speed=settings.motion.max_speed,
+    max_turn_speed=settings.motion.max_turn_speed,
+    watchdog_s=settings.motion.watchdog_ms / 1000,
+    control_timeout_s=settings.motion.control_timeout_s,
+)
     leds = LedController(enabled=settings.leds.enabled and not settings.demo)  # en demo/tests no se tocan los LEDs reales
     hub = control.Hub(motion)
     motion.on_change = hub.schedule_broadcast
