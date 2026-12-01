@@ -36,10 +36,41 @@ class SerialSection(_Section):
 
 
 class MotionSection(_Section):
-    max_speed: int = Field(60, ge=20, le=100)       # % de velocidad máxima
-    send_rate_hz: int = Field(20, ge=5, le=50)      # frecuencia del joystick
-    watchdog_ms: int = Field(300, ge=100, le=2000)  # sin órdenes -> (0,0)
-    control_timeout_s: float = Field(5.0, ge=1, le=60)  # el dueño inactivo pierde el control
+
+    # Velocidad lineal normal.
+    max_speed: int = Field(
+        70,
+        ge=20,
+        le=100
+    )
+
+    # Velocidad independiente de giro.
+    max_turn_speed: int = Field(
+        80,
+        ge=20,
+        le=100
+    )
+
+    # Frecuencia de actualización del joystick.
+    send_rate_hz: int = Field(
+        40,
+        ge=5,
+        le=50
+    )
+
+    # Watchdog del backend.
+    watchdog_ms: int = Field(
+        300,
+        ge=100,
+        le=2000
+    )
+
+    # Tiempo máximo de inactividad del conductor.
+    control_timeout_s: float = Field(
+        5.0,
+        ge=1,
+        le=60
+    )
 
 
 class CameraSection(_Section):
