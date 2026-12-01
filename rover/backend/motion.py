@@ -167,23 +167,31 @@ class MotionManager:
 
     def emergency_stop(self) -> bool:
 
-        # Utiliza STOP dedicado para el ESP32.
-        stop = getattr(self.serial, "stop", None)
+    # Utilizar la orden STOP dedicada del controlador serie.
+    stop = getattr(self.serial, "stop", None)
 
-        try:
-            if callable(stop):
-                sent = bool(stop())
-            else:
-                sent = self._apply(0, 0)
-        except Exception:
-            log.exception("No se pudo transmitir STOP al ESP32")
-            sent = False
+    try:
 
-        if sent:
-            self.output = (0, 0)
+        if callable(stop):
+            sent = bool(stop())
 
-        self.boost_factor = 0.0
-        return sent
+        else:
+            sent = self._apply(0, 0)
+
+    except Exception:
+
+        log.exception(
+            "No se pudo transmitir STOP al ESP32"
+        )
+
+        sent = False
+
+    if sent:
+        self.output = (0, 0)
+
+    self.boost_factor = 0.0
+
+    return sent
 
     # ==================================================
     # CLIENTES
@@ -309,15 +317,29 @@ class MotionManager:
 
     def stop(self, cid: str | None = None) -> bool:
 
-        sent = self.emergency_stop()
+    """
+    Parada global enclavada.
 
-        self.cancel_servo_sequence()
+    STOP puede solicitarlo cualquier cliente.
+    Se detienen los motores, se cancelan los servos
+    y se revoca el control del propietario actual.
+    """
 
-        self._last_cmd = self.clock()
+    sent = self.emergency_stop()
 
-        self._changed()
+    self.cancel_servo_sequence()
 
-        return sent
+    # Revocar al propietario.
+    self.owner = None
+
+    self._last_cmd = self.clock()
+    self._owner_seen = self._last_cmd
+
+    self._watchdog_tripped = False
+
+    self._changed()
+
+    return sent
 
     # ==================================================
     # CONFIGURACIÓN
@@ -387,6 +409,13 @@ class MotionManager:
             self.emergency_stop()
 
             self.cancel_servo_sequence()
+
+            # Revocar el propietario para impedir que una pestaña
+# bloqueada reactive el movimiento con heartbeats antiguos.
+
+            self.owner = None
+
+            self._watchdog_tripped = True
 
             self._changed()
 
