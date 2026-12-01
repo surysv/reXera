@@ -92,22 +92,41 @@ Adafruit_NeoPixel leds(
 
 
 // ======================================================
-// SPEED SETTINGS
+// MOTOR PERFORMANCE CONFIGURATION
 // ======================================================
 
-// Maximum PWM for forward / backward
-int velocidadLinealMax = 50;
+// Máximo PWM permitido: aproximadamente 90 % de 255.
+constexpr int MOTOR_PWM_LIMIT = 230;
 
-// Maximum PWM used for turning / rotation
-int velocidadGiroMax = 120;
+// Velocidad máxima para avance y retroceso.
+int velocidadLinealMax = 230;
+
+// Potencia máxima destinada al giro.
+int velocidadGiroMax = 170;
 
 
 // ======================================================
-// CONTROL
+// PROGRESSIVE MOTOR CONTROL
 // ======================================================
 
-int throttle = 0;
-int steering = 0;
+// Velocidades actuales de ambos lados.
+int velocidadActualIzquierda = 0;
+int velocidadActualDerecha = 0;
+
+// Actualización de rampas a 100 Hz.
+constexpr uint32_t MOTOR_UPDATE_INTERVAL_MS = 10;
+
+// Aceleración normal.
+constexpr int MOTOR_ACCEL_STEP = 15;
+
+// Desaceleración más rápida.
+constexpr int MOTOR_DECEL_STEP = 20;
+
+// Temporización.
+uint32_t lastMotorUpdate = 0;
+
+// Parada inmediata: STOP o watchdog.
+bool hardStopRequested = false;
 
 String mensaje = "";
 
@@ -1055,6 +1074,8 @@ bool ledsUpdateDecorativeEffect() {
     hasMotionHeartbeat = true;
     watchdogTripped = false;
 
+    hardStopRequested = true;
+
     servosCancelSequence();
 
     Serial.println("STOP_ACCEPTED");
@@ -1062,7 +1083,123 @@ bool ledsUpdateDecorativeEffect() {
     return;
   }
 
+  // ======================================================
+// MOTOR SLEW RATE LIMITING
+// ======================================================
 
+// Aproxima current al target sin superar step.
+// Si cambia el sentido de giro, primero pasa por cero.
+
+int approachMotorSpeed(
+    int current,
+    int target
+) {
+
+    bool reversing =
+        current != 0 &&
+        target != 0 &&
+        ((current > 0) != (target > 0));
+
+    // No invertir directamente: primero frenar hasta cero.
+    if (reversing) {
+        target = 0;
+    }
+
+    bool decelerating =
+        reversing ||
+        abs(target) < abs(current);
+
+    int step = decelerating
+        ? MOTOR_DECEL_STEP
+        : MOTOR_ACCEL_STEP;
+
+    if (current < target) {
+        return min(current + step, target);
+    }
+
+    if (current > target) {
+        return max(current - step, target);
+    }
+
+    return current;
+}
+
+
+// ======================================================
+// DIFFERENTIAL MIX NORMALIZATION
+// ======================================================
+
+// Mantiene la relación entre las ruedas cuando
+// la mezcla de avance y giro supera el PWM permitido.
+
+void normalizeMotorCommands(
+    int &left,
+    int &right
+) {
+
+    int peak = max(
+        abs(left),
+        abs(right)
+    );
+
+    if (peak <= MOTOR_PWM_LIMIT) {
+        return;
+    }
+
+    left = (
+        (long)left * MOTOR_PWM_LIMIT
+    ) / peak;
+
+    right = (
+        (long)right * MOTOR_PWM_LIMIT
+    ) / peak;
+}
+
+
+// ======================================================
+// UPDATE MOTOR RAMP
+// ======================================================
+
+void updateMotorRamp(
+    int targetLeft,
+    int targetRight
+) {
+
+    uint32_t now = millis();
+
+    if (hardStopRequested) {
+
+        velocidadActualIzquierda = 0;
+        velocidadActualDerecha = 0;
+
+        hardStopRequested = false;
+
+        lastMotorUpdate = now;
+
+        return;
+    }
+
+    if (
+        now - lastMotorUpdate <
+        MOTOR_UPDATE_INTERVAL_MS
+    ) {
+        return;
+    }
+
+    lastMotorUpdate = now;
+
+    velocidadActualIzquierda =
+        approachMotorSpeed(
+            velocidadActualIzquierda,
+            targetLeft
+        );
+
+    velocidadActualDerecha =
+        approachMotorSpeed(
+            velocidadActualDerecha,
+            targetRight
+        );
+}
 
 // ======================================================
 // READ USB SERIAL
@@ -1217,23 +1354,21 @@ void loop() {
   leerSerial();
 
   // Watchdog: no recent command -> stop
-  if (
-    hasMotionHeartbeat &&
-    !watchdogTripped &&
-    millis() - lastCommandMs > COMMAND_TIMEOUT_MS
-  ) {
+  if (hasMotionHeartbeat && !watchdogTripped &&
+    millis() - lastCommandMs > COMMAND_TIMEOUT_MS) {
 
     throttle = 0;
     steering = 0;
+
+    // Ignorar cualquier rampa pendiente.
+    hardStopRequested = true;
 
     servosCancelSequence();
 
     watchdogTripped = true;
 
-    Serial.println(
-      "WATCHDOG -> no command, stopped"
-    );
-  }
+    Serial.println("WATCHDOG -> no command, stopped");
+}
   
   // ====================================================
   // SERVO STATE MACHINE
