@@ -166,32 +166,27 @@ class MotionManager:
             cancel()
 
     def emergency_stop(self) -> bool:
+        # Utilizar la orden STOP dedicada del controlador serie.
+        stop = getattr(self.serial, "stop", None)
 
-    # Utilizar la orden STOP dedicada del controlador serie.
-    stop = getattr(self.serial, "stop", None)
+        try:
+            if callable(stop):
+                sent = bool(stop())
+            else:
+                sent = self._apply(0, 0)
 
-    try:
+        except Exception:
+            log.exception(
+                "No se pudo transmitir STOP al ESP32"
+            )
+            sent = False
 
-        if callable(stop):
-            sent = bool(stop())
+        if sent:
+            self.output = (0, 0)
 
-        else:
-            sent = self._apply(0, 0)
+        self.boost_factor = 0.0
 
-    except Exception:
-
-        log.exception(
-            "No se pudo transmitir STOP al ESP32"
-        )
-
-        sent = False
-
-    if sent:
-        self.output = (0, 0)
-
-    self.boost_factor = 0.0
-
-    return sent
+        return sent
 
     # ==================================================
     # CLIENTES
@@ -311,35 +306,34 @@ class MotionManager:
 
         return True
 
-    # ==================================================
+        # ==================================================
     # STOP
     # ==================================================
 
     def stop(self, cid: str | None = None) -> bool:
+        """
+        Parada global enclavada.
 
-    """
-    Parada global enclavada.
+        STOP puede solicitarlo cualquier cliente.
+        Se detienen los motores, se cancelan los servos
+        y se revoca el control del propietario actual.
+        """
 
-    STOP puede solicitarlo cualquier cliente.
-    Se detienen los motores, se cancelan los servos
-    y se revoca el control del propietario actual.
-    """
+        sent = self.emergency_stop()
 
-    sent = self.emergency_stop()
+        self.cancel_servo_sequence()
 
-    self.cancel_servo_sequence()
+        # Revocar al propietario.
+        self.owner = None
 
-    # Revocar al propietario.
-    self.owner = None
+        self._last_cmd = self.clock()
+        self._owner_seen = self._last_cmd
 
-    self._last_cmd = self.clock()
-    self._owner_seen = self._last_cmd
+        self._watchdog_tripped = False
 
-    self._watchdog_tripped = False
+        self._changed()
 
-    self._changed()
-
-    return sent
+        return sent
 
     # ==================================================
     # CONFIGURACIÓN
