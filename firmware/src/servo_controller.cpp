@@ -105,8 +105,7 @@ void writeServo(
 
 void servosInit() {
 
-  // this mught be better off somewhere else
-  bool hardwareReady = true;
+
 
   // Servo 1 -> MCPWM TIMER 0, operador A.
   mcpwm_gpio_init(
@@ -155,7 +154,6 @@ void servosInit() {
       ) != ESP_OK
   ) {
 
-      hardwareReady = false;
 
       Serial.println(
           "ERROR,SERVO1_MCPWM_START"
@@ -182,7 +180,6 @@ void servosInit() {
           MCPWM_TIMER_0
       );
 
-      hardwareReady = false;
 
       Serial.println(
           "ERROR,SERVO2_MCPWM_START"
