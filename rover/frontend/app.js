@@ -801,7 +801,32 @@ function handleRandomLedButton(gp) {
   // El <img> solo está conectado al stream mientras se ve la pestaña Control: así el
   // backend no captura (ni gasta CPU) si nadie mira.
   const img = $("video-img"), vmsg = $("video-msg");
+  const videoBox = $("video-box");
+  const fullscreenButton = $("btn-video-fullscreen");
   let videoOn = false;
+
+  fullscreenButton.addEventListener("click", async () => {
+    try {
+      if (document.fullscreenElement === videoBox) {
+        await document.exitFullscreen();
+      } else if (videoBox.requestFullscreen) {
+        await videoBox.requestFullscreen();
+      } else {
+        flash("Este navegador no permite pantalla completa para la cámara.");
+      }
+    } catch (_) {
+      flash("No se pudo abrir la cámara a pantalla completa.");
+    }
+  });
+
+  document.addEventListener("fullscreenchange", () => {
+    const active = document.fullscreenElement === videoBox;
+    fullscreenButton.textContent = active ? "×" : "⛶";
+    fullscreenButton.title = active
+      ? "Salir de pantalla completa"
+      : "Ver cámara a pantalla completa";
+    fullscreenButton.setAttribute("aria-label", fullscreenButton.title);
+  });
   const videoWanted = () => !document.hidden && $("tab-control").classList.contains("active");
 
   function stopVideo() { img.removeAttribute("src"); img.hidden = true; videoOn = false; }
