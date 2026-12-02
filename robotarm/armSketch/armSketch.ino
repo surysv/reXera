@@ -1,14 +1,33 @@
 /*
 
-This is a very early testing sketch to get the arm working.
-Do not use in prod.
+Robot arm controller for the ESP32 (Wemos D1 Mini ESP32) + PCA9685.
+
+The ESP32 creates its own WiFi network. Connect a phone to it and open
+http://arm.local (or http://192.168.4.1) to move the arm with buttons.
+
+Serial (115200, newline) still works for testing:
+  "yaw height distance tipYaw tipPitch tipRoll"  moves the tip there
+  "j <joint 0-5> <servo degrees>"                 moves one servo, skipping the IK
 
 */
 
-
 #include <Wire.h>
 #include <Adafruit_PWMServoDriver.h>
-// Depending on your servo make/model, these values may need tweaking 
+#include <WiFi.h>
+#include <WebServer.h>
+#include <DNSServer.h>
+#include <ESPmDNS.h>
+
+// ============================================
+//    SETTINGS
+// ============================================
+
+// WiFi network created by the arm. The password needs at least 8 characters.
+#define AP_SSID     "reXera-arm"
+#define AP_PASSWORD "rexera1234"
+#define HOSTNAME    "arm" // Page at http://arm.local
+
+// Depending on your servo make/model, these values may need tweaking
 // to reach the full 0-180 degree sweep
 #define SERVOMIN  150 // This is the 'minimum' pulse length count (out of 4096)
 #define SERVOMAX  600 // This is the 'maximum' pulse length count (out of 4096)
@@ -21,18 +40,70 @@ Do not use in prod.
 #define ARM_LENGTH 117               // Shoulder axis to elbow axis
 #define SHOULDER_UP_DISPLACEMENT 20  // Elbow axis to forearm roll axis, perpendicular to the forearm
 #define SHOULDER_LENGTH 118          // Elbow axis to wrist pitch axis, along the forearm
-#define WRIST_LENGTH 35              // Wrist pitch axis to tip
+#define WRIST_LENGTH 90              // Wrist pitch axis to tip
+
+// Movement
+#define MOTION_INTERVAL_MS 20    // Time between servo updates
+#define SERVO_SPEED        60.0f // Speed of the joint that moves furthest (degrees/s)
+
+// Low amp mode: move one group of joints at a time, to limit the current draw.
+// Shoulder and elbow share a group, so the forearm doesn't swing while one waits.
+bool lowAmpMode = true;
+
+// Serial commands
+#define SERIAL_LINE_LENGTH 80
+
+// ============================================
+//    JOINTS
+// ============================================
+
+enum Joint : uint8_t {
+  WAIST,
+  SHOULDER,
+  ELBOW,
+  FOREARM,
+  WRIST_PITCH,
+  WRIST_ROLL
+};
+
+// PCA9685 output channel of each joint, indexed by Joint
+const uint8_t SERVO_CHANNELS[SERVOCUANTITY] = { 0, 1, 2, 3, 4, 5 };
+
+// Low amp mode group of each joint, indexed by Joint. Lower groups move first.
+const uint8_t JOINT_GROUP[SERVOCUANTITY] = { 1, 0, 0, 1, 2, 2 };
+
+// Servo limits (degrees), and for the joints with a linear mapping:
+// servo = zero + dir * IK angle. Shoulder and elbow use the tables below instead.
+struct JointConfig {
+  int minDeg;
+  int maxDeg;
+  int zero; // Servo degree when the IK angle is 0
+  int dir;  // 1 or -1
+};
+
+// Indexed by Joint. Measured on the real arm with the "j" command (2026-12-02).
+// IK angles: yaw is positive to the left (seen from above), pitch is positive up,
+// roll is positive counterclockwise seen from the tip. The wrist angles are 0 when
+// the wrist is in line with the forearm and not rolled.
+const JointConfig JOINTS[SERVOCUANTITY] = {
+  {  0, 180,   0,  1 }, // WAIST: 0 = forward, 90 = ~95 deg left
+  { 20,  80,   0,  0 }, // SHOULDER: SHOULDER_TABLE. 90 and above hits the mechanics
+  { 55, 140,   0,  0 }, // ELBOW: ELBOW_TABLE. 40 hits the mechanics
+  {  0, 180, 120,  1 }, // FOREARM: 120 = not rolled, lower = clockwise seen from the tip
+  {  0, 180,  90, -1 }, // WRIST_PITCH: 90 = straight, 0 = up
+  {  0, 180, 120,  1 }  // WRIST_ROLL: 90 = ~30 deg clockwise. TODO: direction assumed same as FOREARM
+};
 
 // Measured servo degree -> joint angle pairs. Between points the code interpolates.
 // The angle must increase down the table; the servo must go the same way all along
-// (all increasing or all decreasing).
+// (all increasing or all decreasing). The ends of each table are the joint's limits.
 struct AnglePoint {
   int servo;
   int angle; // Degrees from the horizontal, positive up
 };
 
 // Upper arm pitch (90 = vertical, more = leaning back), measured with the phone (2026-12-02).
-// Increasing the servo leans the arm forward. 90 and above hits the mechanics.
+// Increasing the servo leans the arm forward.
 const AnglePoint SHOULDER_TABLE[] = {
   { 80,  54 },
   { 65,  69 },
@@ -64,137 +135,42 @@ const uint8_t ELBOW_TABLE_SIZE = sizeof(ELBOW_TABLE) / sizeof(ELBOW_TABLE[0]);
 // (-0.18 and -0.33 there), so expect a few degrees of error far from shoulder 50.
 #define ELBOW_SHOULDER_COUPLING -0.27f
 
-// Servo limits: the ends of ELBOW_TABLE (40 hits the mechanics)
-#define ELBOW_SERVO_MIN 55
-#define ELBOW_SERVO_MAX 140
+// Servo degrees used at startup if HOME_POSE can't be reached
+const int DEFAULT_SERVOS[SERVOCUANTITY] = { 90, 50, 105, 120, 90, 120 };
 
-// Smooth movement
-#define MOTION_INTERVAL_MS 20    // Time between servo updates
-#define SERVO_SPEED        60.0f // Average speed of the joint that moves furthest (degrees/s)
-#define MIN_MOVE_MS        200   // Shortest time a move can take
+// ============================================
+//    POSES
+// ============================================
 
-// Low amp mode: move at most LOW_AMP_MAX_SERVOS servos at a time, to limit the current draw
-#define LOW_AMP_MAX_SERVOS 2
-bool lowAmpMode = true;
-
-// Test sequence
-#define TEST_HOLD_MS 1000 // Wait at each pose before going to the next one
-
-// Serial commands
-#define SERIAL_LINE_LENGTH 80
-
-#define DEBUG_MODE 1
-
-// 1 = at startup, check the PCA9685 and move a couple of servos directly, skipping IK and smoothing
-#define RAW_SERVO_TEST 1
-
-#if DEBUG_MODE
-  #define DEBUG_PRINT(x) Serial.println(x)
-  #define DEBUG_PRINTVAL(x, y) { Serial.print(x); Serial.println(y); }
-#else
-  #define DEBUG_PRINT(x)
-  #define DEBUG_PRINTVAL(x, y)
-#endif
-
-// Joint IDs, used to select a field of armState
-enum Joint : uint8_t {
-  WAIST,
-  SHOULDER,
-  ELBOW,
-  FOREARM,
-  WRIST_PITCH,
-  WRIST_ROLL
-};
-
-// PCA9685 output channel each joint is wired to
-#define WAIST_CHANNEL       0
-#define SHOULDER_CHANNEL    1
-#define ELBOW_CHANNEL       2
-#define FOREARM_CHANNEL     3
-#define WRIST_PITCH_CHANNEL 4
-#define WRIST_ROLL_CHANNEL  5
-
-const uint8_t SERVO_CHANNELS[SERVOCUANTITY] = {
-  WAIST_CHANNEL, SHOULDER_CHANNEL, ELBOW_CHANNEL,
-  FOREARM_CHANNEL, WRIST_PITCH_CHANNEL, WRIST_ROLL_CHANNEL
-};
-
-// Limits apply to the setJoint() input: relative for the elbow, absolute for the rest.
-// IK converts its angles to that input with: zero + dir * angle
-struct JointConfig {
-  int minDeg;
-  int maxDeg;
-  int zero; // Input when the IK angle is 0
-  int dir;  // 1 or -1
-};
-
-// Indexed by Joint. Measured on the real arm with the "j" command (2026-12-02).
-// IK angles: yaw is positive to the left (seen from above), pitch is positive up,
-// roll is positive counterclockwise seen from the tip.
-// Shoulder and elbow pitch are measured from the horizontal. The rest are 0 when
-// the wrist is in line with the forearm and not rolled.
-const JointConfig JOINTS[SERVOCUANTITY] = {
-  {   0, 180,   0,  1 }, // WAIST: 0 = forward, 90 = ~95 deg left
-  {  20,  80,   0,  1 }, // SHOULDER: limits are servo degrees (ends of SHOULDER_TABLE). zero and dir unused
-  { -71,  30,   0,  1 }, // ELBOW: forearm pitch. Its servo comes from ELBOW_TABLE, see elbowServoDegree()
-  {   0, 180, 120,  1 }, // FOREARM: 120 = not rolled, lower = clockwise seen from the tip
-  {   0, 180,  90, -1 }, // WRIST_PITCH: 90 = straight, 0 = up
-  {   0, 180, 120,  1 }  // WRIST_ROLL: 90 = ~30 deg clockwise. TODO: direction assumed same as FOREARM
-};
-
-// Absolute servo angles (degrees)
-struct ArmStruct {
-  int waist;
-  int shoulder;
-  int elbow;
-  int forearm;
-  int wristPitch;
-  int wristRoll;
-};
-
-// Tip position and orientation, as used by runIK()
+// Tip position and orientation: v[YAW], v[HEIGHT], ...
+//   yaw:      direction of the tip around the waist axis (degrees, left positive)
+//   height:   height of the tip above the base (mm)
+//   distance: horizontal distance from the waist axis to the tip (mm)
+//   tipYaw, tipPitch, tipRoll: tip orientation (degrees), applied in that order.
+//     At 0, 0, 0 the tip points horizontally outwards, along the given yaw.
+enum PoseAxis : uint8_t { YAW, HEIGHT, DISTANCE, TIP_YAW, TIP_PITCH, TIP_ROLL, POSE_AXES };
 struct ArmPose {
-  float yaw;
-  float height;
-  float distance;
-  float tipYaw;
-  float tipPitch;
-  float tipRoll;
+  float v[POSE_AXES];
 };
+
+const ArmPose HOME_POSE = {{ 90, 180, 200, 0, 0, 0 }};
+
+// The web controls keep the pose in this box. The IK also refuses what the arm can't reach.
+const float POSE_MIN[POSE_AXES] = {   0, 100, 120, -60, -80, -90 };
+const float POSE_MAX[POSE_AXES] = { 180, 260, 260,  60,  60,  90 };
+#define MAX_NUDGE 30 // Largest step one web request may make (mm or degrees)
+
+// ============================================
+//    STATE
+// ============================================
 
 // Data flow:
-//   readSerialCommand() / runTestSequence() -> runIK() -> setJoint() -> armState (target)
-//   armState -> updateMotion() -> servoPos (smoothed) -> writeServos()
-// Only writeServos() sends positions to the servos.
-ArmStruct armState;
-
-// Last relative elbow angle, kept so the elbow can be recalculated when the shoulder moves
-int elbowRelative = 0;
-
-// Where each servo is right now (degrees), indexed by Joint
-float servoPos[SERVOCUANTITY];
-
-// Current move, from moveFrom to moveTo. moveGoal is armState when the move started.
-float moveFrom[SERVOCUANTITY];
-float moveTo[SERVOCUANTITY];
-int moveGoal[SERVOCUANTITY];
-unsigned long moveStartMs = 0;
-unsigned long moveDurationMs = 0;
-bool moving = false;
-
-// Test: go to a pose, tilt the camera to both sides, then go to another pose.
-// Format: yaw, height, distance, tipYaw, tipPitch, tipRoll
-const ArmPose TEST_POSES[] = {
-  { 90, 190, 200, 0,   0,   0 }, // Pose A
-  { 90, 190, 200, 0,   0,  30 }, // Tilt camera to one side
-  { 90, 190, 200, 0,   0, -30 }, // Tilt camera to the other side
-  { 90, 190, 200, 0,   0,   0 }, // Pose A
-  { 60, 170, 180, 0, -45,   0 }  // Pose B
-};
-const uint8_t TEST_POSE_COUNT = sizeof(TEST_POSES) / sizeof(TEST_POSES[0]);
-uint8_t testStep = 0;  // Next test pose. TEST_POSE_COUNT when finished or cancelled.
-bool testHolding = false;
-unsigned long testHoldStartMs = 0;
+//   web page / serial -> moveArmTo() -> runIK() -> target
+//   target -> updateMotion() -> servoPos -> writeServos()
+ArmPose currentPose = HOME_POSE;  // Last pose sent to the arm
+int target[SERVOCUANTITY];        // Servo degrees the arm is moving to
+float servoPos[SERVOCUANTITY];    // Where each servo is right now (degrees)
+unsigned long lastMotionMs = 0;
 
 char serialLine[SERIAL_LINE_LENGTH];
 uint8_t serialLength = 0;
@@ -202,86 +178,36 @@ bool serialOverflow = false;
 
 // Called this way to use the default address 0x40
 Adafruit_PWMServoDriver pwm = Adafruit_PWMServoDriver();
-
-unsigned long lastMotionMs = 0;
+WebServer server(80);
+DNSServer dnsServer;
 
 // ============================================
-//    SETUP
+//    SETUP AND LOOP
 // ============================================
 
 void setup() {
   Serial.begin(115200);
-#if RAW_SERVO_TEST
-  delay(3000); // Time to open the Serial Monitor before the test prints anything
-#endif
-  DEBUG_PRINT("INITIALIZING..........................");
 
   // Initialize I2C pins explicitly for ESP32 D1 Mini (SDA = 21, SCL = 22)
   Wire.begin(21, 22);
-
   pwm.begin();
-
-  // In theory the PCA9685 has a 50Hz clock, but in practice it can vary.
-  // Setting it slightly lower or higher can help calibrate servos.
   pwm.setPWMFreq(60);  // Analog servos run at ~60 Hz updates
 
-  // The servos' start position is unknown, so go straight to the default position
-  setDefaultPosition();
-  for (uint8_t joint = 0; joint < SERVOCUANTITY; joint++) {
-    servoPos[joint] = armStateDegree(joint);
-  }
+  // The servos' start position is unknown, so go straight to the home pose
+  for (uint8_t joint = 0; joint < SERVOCUANTITY; joint++) target[joint] = DEFAULT_SERVOS[joint];
+  if (!moveArmTo(HOME_POSE)) Serial.println("ERR home pose out of reach, using DEFAULT_SERVOS");
+  for (uint8_t joint = 0; joint < SERVOCUANTITY; joint++) servoPos[joint] = target[joint];
   writeServos();
 
-#if RAW_SERVO_TEST
-  rawServoTest();
-#endif
-
-  Serial.println("Ready. Send: yaw height distance tipYaw tipPitch tipRoll");
+  setupWeb();
+  Serial.println("Ready. Join WiFi \"" AP_SSID "\" and open http://" HOSTNAME ".local");
 }
-
-#if RAW_SERVO_TEST
-/* Hardware check: reports whether the PCA9685 answers on I2C, then moves the
-   wrist roll and the waist a little by writing to their channels directly. */
-void rawServoTest() {
-  Serial.println("[RawTest] Looking for the PCA9685 at 0x40...");
-  Wire.beginTransmission(0x40);
-  if (Wire.endTransmission() == 0) {
-    Serial.println("[RawTest] PCA9685 found");
-  } else {
-    Serial.println("[RawTest] PCA9685 NOT found: check SDA=21, SCL=22, VCC and GND");
-  }
-
-  // Wrist roll: 90 -> 60 -> 120 -> 90 (light joint, no load)
-  const int rollSteps[] = { 60, 120, 90 };
-  for (int deg : rollSteps) {
-    Serial.print("[RawTest] Wrist roll -> ");
-    Serial.println(deg);
-    writeServo(WRIST_ROLL_CHANNEL, deg);
-    delay(1000);
-  }
-
-  // Waist: 0 -> 20 -> 0
-  const int waistSteps[] = { 20, 0 };
-  for (int deg : waistSteps) {
-    Serial.print("[RawTest] Waist -> ");
-    Serial.println(deg);
-    writeServo(WAIST_CHANNEL, deg);
-    delay(1000);
-  }
-  Serial.println("[RawTest] Done");
-}
-#endif
-
-// ============================================
-//    MAIN LOOP
-// ============================================
 
 void loop() {
-  // 1. Write the new values to armState
+  dnsServer.processNextRequest();
+  server.handleClient();
   readSerialCommand();
-  runTestSequence();
 
-  // 2. Move the servos towards armState
   if (millis() - lastMotionMs >= MOTION_INTERVAL_MS) {
     lastMotionMs = millis();
     updateMotion();
@@ -290,12 +216,121 @@ void loop() {
 }
 
 // ============================================
-//    COMMANDS AND TEST -> armState
+//    WEB PAGE
 // ============================================
 
-/* Reads lines from serial and moves the arm to the pose in each one.
-   Format: "yaw height distance tipYaw tipPitch tipRoll", separated by spaces or commas.
-   A command cancels the test sequence. */
+const char PAGE[] PROGMEM = R"rawliteral(<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Arm</title>
+<style>
+body{font-family:sans-serif;background:#111;color:#eee;margin:0;padding:12px;text-align:center;
+  user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+h2{margin:16px 0 6px;font-size:15px;color:#999;font-weight:normal}
+.g{display:grid;grid-template-columns:1fr 1fr;gap:8px;max-width:420px;margin:auto}
+button{font-size:18px;padding:18px 4px;border:0;border-radius:10px;background:#2b2b2b;color:#eee;touch-action:none}
+button:active{background:#2a7}
+#st{font-family:monospace;font-size:13px;color:#8c8;min-height:2.8em;max-width:420px;margin:4px auto}
+#st.err{color:#e66}
+</style></head><body>
+<div id="st">Connecting...</div>
+<h2>Arm</h2>
+<div class="g">
+<button data-k="0" data-s="1">&#9664; Hip left</button><button data-k="0" data-s="-1">Hip right &#9654;</button>
+<button data-k="1" data-s="1">&#9650; Up</button><button data-k="1" data-s="-1">&#9660; Down</button>
+<button data-k="2" data-s="1">Front</button><button data-k="2" data-s="-1">Back</button>
+</div>
+<h2>Tip</h2>
+<div class="g">
+<button data-k="4" data-s="1">Tilt up</button><button data-k="4" data-s="-1">Tilt down</button>
+<button data-k="3" data-s="1">Turn left</button><button data-k="3" data-s="-1">Turn right</button>
+<button data-k="5" data-s="1">Roll &#8634;</button><button data-k="5" data-s="-1">Roll &#8635;</button>
+</div>
+<h2>&nbsp;</h2>
+<div class="g"><button id="fine">Step: normal</button><button id="home">Home</button></div>
+<script>
+const st=document.getElementById('st');
+const names=['hip','height','dist','tipYaw','tipPitch','tipRoll'];
+let busy=false,timer=null,fine=false;
+function show(j){
+  st.className=j.ok?'':'err';
+  st.textContent=(j.ok?'':'Limit reached. ')+j.pose.map((v,i)=>names[i]+' '+v).join('  ');
+}
+function req(url){
+  if(busy)return; // Skip while the last request is still going, so they don't pile up
+  busy=true;
+  fetch(url).then(r=>r.json()).then(show)
+    .catch(()=>{st.className='err';st.textContent='No connection to the arm';})
+    .finally(()=>busy=false);
+}
+function nudge(b){
+  const k=+b.dataset.k, mm=(k==1||k==2);
+  const step=mm?(fine?2:8):(fine?1:5);
+  req('/nudge?k='+k+'&v='+step*b.dataset.s);
+}
+function stop(){clearInterval(timer);timer=null;}
+document.querySelectorAll('[data-k]').forEach(b=>{
+  b.addEventListener('pointerdown',e=>{e.preventDefault();stop();nudge(b);timer=setInterval(()=>nudge(b),120);});
+  ['pointerup','pointerleave','pointercancel'].forEach(ev=>b.addEventListener(ev,stop));
+});
+document.getElementById('home').onclick=()=>req('/home');
+document.getElementById('fine').onclick=e=>{fine=!fine;e.target.textContent='Step: '+(fine?'fine':'normal');};
+document.oncontextmenu=e=>e.preventDefault();
+req('/pose');
+</script>
+</body></html>)rawliteral";
+
+/* Starts the WiFi network, the DNS (every name points to the arm), mDNS and the web server */
+void setupWeb() {
+  WiFi.mode(WIFI_AP);
+  WiFi.softAP(AP_SSID, AP_PASSWORD);
+  dnsServer.start(53, "*", WiFi.softAPIP());
+  MDNS.begin(HOSTNAME);
+  MDNS.addService("http", "tcp", 80);
+
+  server.on("/", []() { server.send(200, "text/html", PAGE); });
+  server.on("/pose", []() { sendPose(true); });
+  server.on("/home", []() { sendPose(moveArmTo(HOME_POSE)); });
+  server.on("/nudge", handleNudge);
+  // Anything else (like the phone's "is there internet?" check) gets the page,
+  // so most phones open it by themselves after joining the network
+  server.onNotFound([]() {
+    server.sendHeader("Location", "http://" + WiFi.softAPIP().toString() + "/");
+    server.send(302, "text/plain", "");
+  });
+  server.begin();
+}
+
+/* /nudge?k=<PoseAxis>&v=<step>: moves the pose by step along one axis, if the arm can get there */
+void handleNudge() {
+  int axis = server.arg("k").toInt();
+  float step = server.arg("v").toFloat();
+  if (!server.hasArg("k") || axis < 0 || axis >= POSE_AXES || !(fabsf(step) <= MAX_NUDGE)) {
+    server.send(400, "text/plain", "expected /nudge?k=0-5&v=step");
+    return;
+  }
+
+  ArmPose next = currentPose;
+  next.v[axis] = constrain(next.v[axis] + step, POSE_MIN[axis], POSE_MAX[axis]);
+  bool ok = next.v[axis] != currentPose.v[axis] && moveArmTo(next);
+  sendPose(ok);
+}
+
+/* Replies with {"ok":true/false,"pose":[...]}, the pose being currentPose */
+void sendPose(bool ok) {
+  char json[128];
+  const float* v = currentPose.v;
+  snprintf(json, sizeof(json), "{\"ok\":%s,\"pose\":[%.0f,%.0f,%.0f,%.0f,%.0f,%.0f]}",
+           ok ? "true" : "false", v[0], v[1], v[2], v[3], v[4], v[5]);
+  server.send(200, "application/json", json);
+}
+
+// ============================================
+//    SERIAL COMMANDS
+// ============================================
+
+/* Reads lines from serial: a pose ("yaw height distance tipYaw tipPitch tipRoll",
+   separated by spaces or commas), or "j <joint> <servo degrees>" */
 void readSerialCommand() {
   while (Serial.available()) {
     char c = Serial.read();
@@ -318,143 +353,69 @@ void readSerialCommand() {
 
     if (overflow) {
       Serial.println("ERR line too long");
-      continue;
-    }
-
-    if (serialLine[0] == 'j') {
-      testStep = TEST_POSE_COUNT; // Stop the test
+    } else if (serialLine[0] == 'j') {
       runJointCommand(serialLine + 1);
-      continue;
-    }
-
-    ArmPose pose;
-    if (!parsePose(serialLine, pose)) {
-      if (serialLine[0] != '\0') {
+    } else if (serialLine[0] != '\0') {
+      ArmPose pose;
+      if (!parsePose(serialLine, pose)) {
         Serial.println("ERR expected: yaw height distance tipYaw tipPitch tipRoll");
+      } else {
+        Serial.println(moveArmTo(pose) ? "OK" : "ERR pose out of reach");
       }
-      continue;
     }
-
-    testStep = TEST_POSE_COUNT; // Stop the test
-    Serial.println(moveArmTo(pose) ? "OK" : "ERR pose out of reach");
   }
 }
 
 /* Calibration command "j <joint> <servo degrees>": moves one servo, skipping the IK.
    joint: 0 waist, 1 shoulder, 2 elbow, 3 forearm, 4 wrist pitch, 5 wrist roll.
-   The degree is the raw servo angle (absolute, also for the elbow), within the servo limits. */
+   The web controls don't know about it: their next step moves from currentPose again. */
 void runJointCommand(const char* text) {
   char* end;
   long joint = strtol(text, &end, 10);
-  if (end == text || joint < 0 || joint >= SERVOCUANTITY) {
-    Serial.println("ERR expected: j <joint 0-5> <servo degrees>");
-    return;
-  }
+  bool valid = end != text && joint >= 0 && joint < SERVOCUANTITY;
   text = end;
   long degree = strtol(text, &end, 10);
-  if (end == text) {
+  if (!valid || end == text) {
     Serial.println("ERR expected: j <joint 0-5> <servo degrees>");
     return;
   }
 
-  int minDeg = (joint == ELBOW) ? ELBOW_SERVO_MIN : JOINTS[joint].minDeg;
-  int maxDeg = (joint == ELBOW) ? ELBOW_SERVO_MAX : JOINTS[joint].maxDeg;
-  int servoDeg = constrain(degree, minDeg, maxDeg);
-
-  switch (joint) {
-    case WAIST:       armState.waist = servoDeg; break;
-    case SHOULDER:    armState.shoulder = servoDeg; break;
-    case ELBOW:       armState.elbow = servoDeg; break;
-    case FOREARM:     armState.forearm = servoDeg; break;
-    case WRIST_PITCH: armState.wristPitch = servoDeg; break;
-    case WRIST_ROLL:  armState.wristRoll = servoDeg; break;
-  }
-  // Keep the relative elbow angle in sync with the servos, as setDefaultPosition() does
-  elbowRelative = elbowRelativeFromServos(armState.shoulder, armState.elbow);
-
+  target[joint] = constrain(degree, JOINTS[joint].minDeg, JOINTS[joint].maxDeg);
   Serial.print("OK joint ");
   Serial.print(joint);
   Serial.print(" -> ");
-  Serial.println(servoDeg);
+  Serial.println(target[joint]);
 }
 
 /* Reads 6 numbers from text into pose. Returns false if text isn't exactly 6 numbers. */
 bool parsePose(const char* text, ArmPose& pose) {
-  float values[6];
-
-  for (uint8_t i = 0; i < 6; i++) {
+  for (uint8_t i = 0; i < POSE_AXES; i++) {
     char* end;
-    values[i] = strtof(text, &end);
+    pose.v[i] = strtof(text, &end);
     if (end == text) return false;
     text = end;
     while (*text == ' ' || *text == '\t' || *text == ',') text++;
   }
-  if (*text != '\0') return false;
-
-  pose.yaw      = values[0];
-  pose.height   = values[1];
-  pose.distance = values[2];
-  pose.tipYaw   = values[3];
-  pose.tipPitch = values[4];
-  pose.tipRoll  = values[5];
-  return true;
-}
-
-/* Sets the given pose as the target in armState. The arm then moves there smoothly. */
-bool moveArmTo(const ArmPose& pose) {
-  return runIK(pose.yaw, pose.height, pose.distance, pose.tipYaw, pose.tipPitch, pose.tipRoll);
-}
-
-/* Goes through TEST_POSES, waiting TEST_HOLD_MS after reaching each one */
-void runTestSequence() {
-  if (testStep >= TEST_POSE_COUNT || !isAtTarget()) return;
-
-  if (!testHolding) {
-    testHolding = true;
-    testHoldStartMs = millis();
-    return;
-  }
-  if (millis() - testHoldStartMs < TEST_HOLD_MS) return;
-
-  testHolding = false;
-  DEBUG_PRINTVAL("[Test] Pose ", testStep);
-  if (!moveArmTo(TEST_POSES[testStep])) {
-    Serial.print("[Test] Pose out of reach: ");
-    Serial.println(testStep);
-  }
-  testStep++;
+  return *text == '\0';
 }
 
 // ============================================
-//    VALUES -> armState
+//    POSE -> target (IK)
 // ============================================
 
-/*
-  Calculates the joints needed to place the tip and writes them to armState.
-
-  yaw:      direction of the tip around the waist axis (degrees)
-  height:   height of the tip above the base (mm)
-  distance: horizontal distance from the waist axis to the tip (mm)
-  tipYaw, tipPitch, tipRoll: tip orientation (degrees), applied in that order.
-    At 0, 0, 0 the tip points horizontally outwards, along the given yaw.
-
-  Returns false and leaves armState untouched if the pose can't be reached.
-  Doesn't move the servos: call writeServos() afterwards.
-*/
-bool runIK(float yaw, float height, float distance, float tipYaw, float tipPitch, float tipRoll) {
-  float ty = tipYaw * DEG_TO_RAD;
-  float tp = tipPitch * DEG_TO_RAD;
-  float tr = tipRoll * DEG_TO_RAD;
+/* Calculates the servo degrees that place the tip at the pose.
+   Returns false if the pose can't be reached within the joint limits. */
+bool runIK(const ArmPose& pose, int servos[SERVOCUANTITY]) {
+  float ty = pose.v[TIP_YAW] * DEG_TO_RAD;
+  float tp = pose.v[TIP_PITCH] * DEG_TO_RAD;
+  float tr = pose.v[TIP_ROLL] * DEG_TO_RAD;
 
   // 1. Step back from the tip to the wrist center.
   //    If the tip points sideways, the waist must turn to face the wrist, not the tip.
-  float wristX = distance - WRIST_LENGTH * cosf(tp) * cosf(ty);
+  float wristX = pose.v[DISTANCE] - WRIST_LENGTH * cosf(tp) * cosf(ty);
   float wristY = -WRIST_LENGTH * cosf(tp) * sinf(ty);
-  float wristZ = height - WRIST_LENGTH * sinf(tp);
-  if (wristX <= 0) {
-    DEBUG_PRINT("[IK] Wrist would be on or behind the waist axis");
-    return false;
-  }
+  float wristZ = pose.v[HEIGHT] - WRIST_LENGTH * sinf(tp);
+  if (wristX <= 0) return false; // Wrist on or behind the waist axis
   float waistOffset = atan2f(wristY, wristX);
   ty -= waistOffset; // Tip yaw, now relative to the arm plane
 
@@ -467,11 +428,7 @@ bool runIK(float yaw, float height, float distance, float tipYaw, float tipPitch
   float link1 = ARM_LENGTH;
   float link2 = sqrtf((float)SHOULDER_LENGTH * SHOULDER_LENGTH + (float)SHOULDER_UP_DISPLACEMENT * SHOULDER_UP_DISPLACEMENT);
   float link2Offset = atan2f(SHOULDER_UP_DISPLACEMENT, SHOULDER_LENGTH);
-
-  if (reach < 1 || reach > link1 + link2 || reach < fabsf(link1 - link2)) {
-    DEBUG_PRINT("[IK] Wrist position out of reach");
-    return false;
-  }
+  if (reach < 1 || reach > link1 + link2 || reach < fabsf(link1 - link2)) return false;
 
   float cosShoulder = (link1 * link1 + reach * reach - link2 * link2) / (2 * link1 * reach);
   float shoulderPitch = atan2f(z, r) + acosf(constrain(cosShoulder, -1.0f, 1.0f)); // Elbow up
@@ -515,14 +472,11 @@ bool runIK(float yaw, float height, float distance, float tipYaw, float tipPitch
     wristRoll = atan2f(-m01, -m02);
   }
 
-  int waist    = ikToJoint(WAIST, yaw + waistOffset * RAD_TO_DEG);
-  int shoulder = angleToServo(SHOULDER_TABLE, SHOULDER_TABLE_SIZE, shoulderPitch * RAD_TO_DEG);
-  int elbow    = ikToJoint(ELBOW, forearmPitch * RAD_TO_DEG);
-
-  int elbowServo = elbowServoDegree(shoulder, elbow);
-  if (!inLimits(WAIST, waist) || !inLimits(SHOULDER, shoulder) || !inLimits(ELBOW, elbow) ||
-      elbowServo < ELBOW_SERVO_MIN || elbowServo > ELBOW_SERVO_MAX) {
-    DEBUG_PRINT("[IK] Waist, shoulder or elbow out of limits");
+  servos[WAIST]    = ikToServo(WAIST, pose.v[YAW] + waistOffset * RAD_TO_DEG);
+  servos[SHOULDER] = angleToServo(SHOULDER_TABLE, SHOULDER_TABLE_SIZE, shoulderPitch * RAD_TO_DEG);
+  servos[ELBOW]    = elbowServoDegree(servos[SHOULDER], forearmPitch * RAD_TO_DEG);
+  if (!inLimits(WAIST, servos[WAIST]) || !inLimits(SHOULDER, servos[SHOULDER]) ||
+      !inLimits(ELBOW, servos[ELBOW])) {
     return false;
   }
 
@@ -532,17 +486,11 @@ bool runIK(float yaw, float height, float distance, float tipYaw, float tipPitch
   float wristRollDeg = wristRoll * RAD_TO_DEG;
 
   for (int attempt = 0; attempt < 2; attempt++) {
-    int forearm = ikToJoint(FOREARM, rollDeg);
-    int pitch   = ikToJoint(WRIST_PITCH, pitchDeg);
-    int roll    = ikToJoint(WRIST_ROLL, wristRollDeg);
-
-    if (inLimits(FOREARM, forearm) && inLimits(WRIST_PITCH, pitch) && inLimits(WRIST_ROLL, roll)) {
-      setJoint(WAIST, waist);
-      setJoint(SHOULDER, shoulder);
-      setJoint(ELBOW, elbow);
-      setJoint(FOREARM, forearm);
-      setJoint(WRIST_PITCH, pitch);
-      setJoint(WRIST_ROLL, roll);
+    servos[FOREARM]     = ikToServo(FOREARM, rollDeg);
+    servos[WRIST_PITCH] = ikToServo(WRIST_PITCH, pitchDeg);
+    servos[WRIST_ROLL]  = ikToServo(WRIST_ROLL, wristRollDeg);
+    if (inLimits(FOREARM, servos[FOREARM]) && inLimits(WRIST_PITCH, servos[WRIST_PITCH]) &&
+        inLimits(WRIST_ROLL, servos[WRIST_ROLL])) {
       return true;
     }
 
@@ -551,66 +499,32 @@ bool runIK(float yaw, float height, float distance, float tipYaw, float tipPitch
     pitchDeg = -pitchDeg;
     wristRollDeg += (wristRollDeg > 0) ? -180 : 180;
   }
-
-  DEBUG_PRINT("[IK] Wrist out of limits");
   return false;
 }
 
-/* Converts an IK angle to the degree setJoint() expects for that joint */
-int ikToJoint(uint8_t joint, float angle) {
+
+/* Sets the servo targets for the pose, and remembers it as currentPose.
+   Returns false and changes nothing if the arm can't reach it. */
+bool moveArmTo(const ArmPose& pose) {
+  for (uint8_t i = 0; i < POSE_AXES; i++) {
+    if (!isfinite(pose.v[i])) return false;
+  }
+  int servos[SERVOCUANTITY];
+  if (!runIK(pose, servos)) return false;
+
+  for (uint8_t joint = 0; joint < SERVOCUANTITY; joint++) target[joint] = servos[joint];
+  currentPose = pose;
+  return true;
+}
+
+/* Converts an IK angle to the servo degree, for the joints with a linear mapping */
+int ikToServo(uint8_t joint, float angle) {
   return JOINTS[joint].zero + JOINTS[joint].dir * (int)lroundf(angle);
 }
 
-/* Directly writes the default position into armState */
-void setDefaultPosition() {
-  DEBUG_PRINT("[Init] Setting default position...");
-  armState.waist      = 0;
-  armState.shoulder   = 30;
-  armState.elbow      = 120;
-  armState.forearm    = 90;
-  armState.wristPitch = 180;
-  armState.wristRoll  = 90;
-
-  // Keep the relative angle in sync with the absolute values above
-  elbowRelative = elbowRelativeFromServos(armState.shoulder, armState.elbow);
-}
-
-/* Applies the joint's constraints to the given degree and writes the absolute degree to armState.
-   The elbow degree is relative (can be negative), the rest are absolute. */
-void setJoint(uint8_t joint, int degree) {
-  DEBUG_PRINTVAL("[setJoint] Joint: ", joint);
-  DEBUG_PRINTVAL("[setJoint] Input Degree: ", degree);
-
-  if (joint >= SERVOCUANTITY) {
-    DEBUG_PRINT("[setJoint] Invalid joint");
-    return;
-  }
-
-  int constrainedDeg = constrain(degree, JOINTS[joint].minDeg, JOINTS[joint].maxDeg);
-
-  DEBUG_PRINTVAL("[setJoint] Constrained Deg: ", constrainedDeg);
-
-  switch (joint) {
-    case WAIST:       armState.waist = constrainedDeg; break;
-    case SHOULDER:
-      armState.shoulder = constrainedDeg;
-      updateElbow(); // The elbow servo angle depends on the shoulder
-      break;
-    case ELBOW:
-      elbowRelative = constrainedDeg;
-      updateElbow();
-      break;
-    case FOREARM:     armState.forearm = constrainedDeg; break;
-    case WRIST_PITCH: armState.wristPitch = constrainedDeg; break;
-    case WRIST_ROLL:  armState.wristRoll = constrainedDeg; break;
-  }
-  DEBUG_PRINT("[setJoint] finished operation.");
-}
-
-/* Recalculates the absolute elbow degree in armState from the shoulder and the relative elbow angle */
-void updateElbow() {
-  int servoDeg = elbowServoDegree(armState.shoulder, elbowRelative);
-  armState.elbow = constrain(servoDeg, ELBOW_SERVO_MIN, ELBOW_SERVO_MAX);
+/* Returns whether the servo degree is within the joint's limits */
+bool inLimits(uint8_t joint, int degree) {
+  return degree >= JOINTS[joint].minDeg && degree <= JOINTS[joint].maxDeg;
 }
 
 /* Returns the servo degree for an angle, interpolating in the table.
@@ -644,110 +558,45 @@ float servoToAngle(const AnglePoint* table, uint8_t size, int servo) {
   return table[size - 1].angle;
 }
 
-/* How much the shoulder turns the forearm, compared to where ELBOW_TABLE was measured */
-float shoulderForearmShift(int shoulder) {
-  float pitch = servoToAngle(SHOULDER_TABLE, SHOULDER_TABLE_SIZE, shoulder);
+/* Returns the elbow servo degree for a forearm pitch (degrees from the horizontal),
+   given the shoulder servo degree. Outside ELBOW_TABLE it returns a degree past the limits. */
+int elbowServoDegree(int shoulder, float forearmPitch) {
+  // The shoulder drags the forearm along, compared to where ELBOW_TABLE was measured
+  float shoulderPitch = servoToAngle(SHOULDER_TABLE, SHOULDER_TABLE_SIZE, shoulder);
   float tablePitch = servoToAngle(SHOULDER_TABLE, SHOULDER_TABLE_SIZE, ELBOW_TABLE_SHOULDER_SERVO);
-  return ELBOW_SHOULDER_COUPLING * (pitch - tablePitch);
-}
-
-/* Returns the absolute elbow servo degree, before applying the servo limits.
-   shoulder: shoulder servo degree. relative: forearm pitch from the horizontal (ELBOW input).
-   Outside ELBOW_TABLE it returns a degree just past the servo limits, so the IK rejects it. */
-int elbowServoDegree(int shoulder, int relative) {
-  float forearm = relative - shoulderForearmShift(shoulder); // Same pitch with the upper arm vertical
-  return angleToServo(ELBOW_TABLE, ELBOW_TABLE_SIZE, forearm);
-}
-
-/* The inverse of elbowServoDegree(): the forearm pitch for the given servo degrees */
-int elbowRelativeFromServos(int shoulder, int elbow) {
-  float forearm = servoToAngle(ELBOW_TABLE, ELBOW_TABLE_SIZE, elbow);
-  return (int)lroundf(forearm + shoulderForearmShift(shoulder));
-}
-
-/* Returns whether the given setJoint() degree is within the joint's limits */
-bool inLimits(uint8_t joint, int degree) {
-  return degree >= JOINTS[joint].minDeg && degree <= JOINTS[joint].maxDeg;
-}
-
-/* Returns the target servo degree for the given joint from armState */
-int armStateDegree(uint8_t joint) {
-  switch (joint) {
-    case WAIST:       return armState.waist;
-    case SHOULDER:    return armState.shoulder;
-    case ELBOW:       return armState.elbow;
-    case FOREARM:     return armState.forearm;
-    case WRIST_PITCH: return armState.wristPitch;
-    case WRIST_ROLL:  return armState.wristRoll;
-  }
-  return 0;
+  float shift = ELBOW_SHOULDER_COUPLING * (shoulderPitch - tablePitch);
+  return angleToServo(ELBOW_TABLE, ELBOW_TABLE_SIZE, forearmPitch - shift);
 }
 
 // ============================================
-//    armState -> SERVOS
+//    target -> SERVOS
 // ============================================
 
-/* Moves servoPos one step towards armState. Each move speeds up and slows down
-   smoothly, and all the joints in a move arrive at the same time.
-   In low amp mode, joints move in groups of LOW_AMP_MAX_SERVOS. */
+/* Moves servoPos one step towards target, at SERVO_SPEED. All moving joints arrive
+   together. In low amp mode, only the first group of joints not yet there moves. */
 void updateMotion() {
-  // If the target changed, start a new move from where the servos are now
-  if (moving && targetChanged()) moving = false;
-  if (!moving && !startMove()) return;
-
-  float t = (millis() - moveStartMs) / (float)moveDurationMs;
-  if (t >= 1) {
-    t = 1;
-    moving = false;
+  int group = -1; // -1: all groups
+  if (lowAmpMode) {
+    for (uint8_t joint = 0; joint < SERVOCUANTITY; joint++) {
+      if (fabsf(target[joint] - servoPos[joint]) >= 0.01f && (group < 0 || JOINT_GROUP[joint] < group)) {
+        group = JOINT_GROUP[joint];
+      }
+    }
   }
-  float eased = t * t * (3 - 2 * t); // Smoothstep: starts and ends with zero speed
 
-  for (uint8_t joint = 0; joint < SERVOCUANTITY; joint++) {
-    servoPos[joint] = moveFrom[joint] + (moveTo[joint] - moveFrom[joint]) * eased;
-  }
-}
-
-/* Starts a move towards armState. Returns false if the servos are already there. */
-bool startMove() {
-  uint8_t count = 0;
   float longest = 0;
-
   for (uint8_t joint = 0; joint < SERVOCUANTITY; joint++) {
-    moveGoal[joint] = armStateDegree(joint);
-    moveFrom[joint] = servoPos[joint];
-    moveTo[joint] = servoPos[joint];
-
-    float distance = fabsf(moveGoal[joint] - servoPos[joint]);
-    if (distance < 0.01f) continue;                                // Already there
-    if (lowAmpMode && count >= LOW_AMP_MAX_SERVOS) continue;       // Moves in a later group
-
-    moveTo[joint] = moveGoal[joint];
-    count++;
-    if (distance > longest) longest = distance;
+    if (group >= 0 && JOINT_GROUP[joint] != group) continue;
+    longest = max(longest, fabsf(target[joint] - servoPos[joint]));
   }
-  if (count == 0) return false;
+  if (longest < 0.01f) return;
 
-  moveDurationMs = max((unsigned long)(longest / SERVO_SPEED * 1000), (unsigned long)MIN_MOVE_MS);
-  moveStartMs = millis();
-  moving = true;
-  return true;
-}
-
-/* Returns whether armState changed since the current move started */
-bool targetChanged() {
+  float maxStep = SERVO_SPEED * MOTION_INTERVAL_MS / 1000.0f;
+  float fraction = min(1.0f, maxStep / longest);
   for (uint8_t joint = 0; joint < SERVOCUANTITY; joint++) {
-    if (armStateDegree(joint) != moveGoal[joint]) return true;
+    if (group >= 0 && JOINT_GROUP[joint] != group) continue;
+    servoPos[joint] += (target[joint] - servoPos[joint]) * fraction;
   }
-  return false;
-}
-
-/* Returns whether every servo has reached armState */
-bool isAtTarget() {
-  if (moving) return false;
-  for (uint8_t joint = 0; joint < SERVOCUANTITY; joint++) {
-    if (fabsf(armStateDegree(joint) - servoPos[joint]) >= 0.01f) return false;
-  }
-  return true;
 }
 
 /* Writes servoPos to the servos */
