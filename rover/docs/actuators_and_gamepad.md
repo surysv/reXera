@@ -67,7 +67,8 @@ seleccionada sea el joystick web.
 ## Comportamiento seguro del Gamepad (PASO 4)
 
 - `gamepad.js` solo acepta controladores con `mapping === "standard"`, al menos cuatro ejes y siete botones.
-- Los botones de acción (X, círculo, cuadrado, triángulo, L1 y R1) se notifican una vez por pulsación, no en cada lectura mientras se mantiene el botón.
+- Los botones de acción (X, círculo, cuadrado, triángulo, L1, R1 y R2) se notifican una vez por pulsación, no en cada lectura mientras se mantiene el botón.
+- R1 sube y R2 baja la velocidad máxima un paso (5 %), entre 20 y 100 %.
 - La primera lectura establece una línea base: conectar el mando con un botón ya presionado no ejecuta una acción automáticamente.
 - L1 solicita un efecto LED aleatorio. Solo se acepta si el cliente tiene el control exclusivo, aunque la fuente de conducción seleccionada sea el joystick web.
 - L2 (botón estándar 6) se lee como valor analógico `0..1`, con una zona muerta del 5 %. Se transmite como `boost` en los mensajes `move`; el backend decide su efecto y solo lo aplica al avance positivo.

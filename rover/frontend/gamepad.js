@@ -6,6 +6,7 @@
  *   Ejes 2/3: stick derecho (servos)
  *   Botones 0..5: X, círculo, cuadrado, triángulo, L1, R1
  *   Botón 6: L2 analógico (Afterburner)
+ *   Botones 5/7: R1 sube / R2 baja la velocidad máxima
  *
  * Los botones de acción se notifican como flanco de pulsación:
  * solo true durante un ciclo al pasar de suelto a pulsado.
@@ -257,7 +258,8 @@
         square: justPressed(2),
         triangle: justPressed(3),
         l1: justPressed(4),
-        r1: justPressed(5)
+        r1: justPressed(5),
+        r2: justPressed(7)
       };
 
       const boost = normalizeTrigger(gamepad.buttons[6]);
@@ -302,7 +304,8 @@
           square: false,
           triangle: false,
           l1: false,
-          r1: false
+          r1: false,
+          r2: false
         }
       };
     }

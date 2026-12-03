@@ -341,6 +341,10 @@
       }
     }
 
+    // R1 / R2: subir / bajar la velocidad máxima un paso del deslizador.
+    if (gp.buttons.r1) stepMaxSpeed(+1);
+    if (gp.buttons.r2) stepMaxSpeed(-1);
+
     // Cuadrado: ambos servos a origen.
     if (gp.buttons.square) {
       send({ type: "servo_home" });
@@ -746,6 +750,18 @@ function handleRandomLedButton(gp) {
       speedDragging = false;
     }, 200);
   });
+
+  // Ajusta el deslizador un paso y reutiliza su envío con retardo.
+  function stepMaxSpeed(direction) {
+    const slider = $("speed");
+    const step = Number(slider.step) || 5;
+    const min = Number(slider.min);
+    const max = Number(slider.max);
+    const next = Math.max(min, Math.min(max, Number(slider.value) + direction * step));
+    if (next === Number(slider.value)) return;
+    slider.value = String(next);
+    slider.dispatchEvent(new Event("input"));
+  }
 
   // ====================================================
   // RENDERIZADO DE ESTADO
