@@ -88,7 +88,7 @@ class WifiSection(_Section):
 
 
 class LedsSection(_Section):
-    enabled: bool = True  # LEDs del UNO Q: verde = ESP32 listo, rojo parpadeando = fallo
+    enabled: bool = True  # LEDs de la Pi: ACT verde = ESP32 listo, PWR rojo parpadeando = fallo
 
 
 class Settings(_Section):

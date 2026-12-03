@@ -41,4 +41,4 @@ wifi:
   switch_timeout_s: 30
 
 leds:
-  enabled: true          # LEDs del UNO Q: verde fijo = ESP32 listo, rojo parpadeando = fallo del ESP32
+  enabled: true          # LEDs de la Pi 5: ACT verde fijo = ESP32 listo, PWR rojo parpadeando = fallo del ESP32

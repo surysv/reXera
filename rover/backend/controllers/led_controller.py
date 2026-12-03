@@ -1,11 +1,13 @@
-"""LEDs RGB del Arduino UNO Q (sysfs). Sin sudo: /sys/class/leds es del grupo `gpiod`.
+"""LEDs de estado de la Raspberry Pi 5 (sysfs).
 
-El UNO Q tiene dos LEDs RGB; cada color es un "LED" de Linux distinto:
-    LED 3: red:user   green:user  blue:user
-    LED 4: red:panic  green:wlan  blue:bt
-`green:wlan` y `blue:bt` traen un *trigger* (parpadean con la Wi-Fi / Bluetooth):
-se pasa a `none` mientras controlamos el color y se restaura al apagar el servicio.
-En un PC (o sin permisos) todo esto es un no-op silencioso.
+La Pi 5 tiene dos LEDs de un solo color junto al conector USB-C:
+    ACT: verde (por defecto parpadea con la tarjeta SD, trigger `mmc0`)
+    PWR: rojo  (por defecto encendido, trigger `default-on`)
+Cada "color" del rover se traduce a una combinación de ambos LEDs. Mientras los
+controlamos se pone su *trigger* a `none` y se restaura al apagar el servicio.
+
+Sin sudo: por defecto solo root puede escribir en ellos; `install.sh` instala una
+regla udev que los da al grupo `gpio`. En un PC (o sin permisos) es un no-op silencioso.
 """
 from __future__ import annotations
 
@@ -15,16 +17,12 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 SYSFS_LEDS = Path("/sys/class/leds")
-RGB_LEDS = [
-    ("red:user", "green:user", "blue:user"),
-    ("red:panic", "green:wlan", "blue:bt"),
-]
+LEDS = ("ACT", "PWR")  # (verde, rojo)
 COLORS = {
-    "off": (0, 0, 0),
-    "green": (0, 1, 0),
-    "yellow": (1, 1, 0),
-    "red": (1, 0, 0),
-    "blue": (0, 0, 1),
+    "off": (0, 0),
+    "green": (1, 0),
+    "red": (0, 1),
+    "yellow": (1, 1),  # ambos encendidos
 }
 
 
@@ -37,7 +35,7 @@ class LedController:
 
     @property
     def available(self) -> bool:
-        return self.enabled and any((self.root / n).exists() for rgb in RGB_LEDS for n in rgb)
+        return self.enabled and any((self.root / n).exists() for n in LEDS)
 
     @staticmethod
     def _active_trigger(text: str) -> str:
@@ -50,22 +48,21 @@ class LedController:
         path.write_text(value)
 
     def set_color(self, color: str) -> bool:
-        """Pone ambos LEDs RGB de ese color. Devuelve True si cambió algo."""
+        """Pone los LEDs en ese color. Devuelve True si cambió algo."""
         if not self.enabled or color == self.color:
             return False
-        rgb_values = COLORS[color]
+        values = COLORS[color]
         try:
-            for rgb in RGB_LEDS:
-                for name, value in zip(rgb, rgb_values):
-                    led = self.root / name
-                    if not led.exists():
-                        continue
-                    trig = led / "trigger"
-                    if trig.exists():
-                        if name not in self._saved_triggers:
-                            self._saved_triggers[name] = self._active_trigger(trig.read_text())
-                        self._write(trig, "none")
-                    self._write(led / "brightness", str(value))
+            for name, value in zip(LEDS, values):
+                led = self.root / name
+                if not led.exists():
+                    continue
+                trig = led / "trigger"
+                if trig.exists():
+                    if name not in self._saved_triggers:
+                        self._saved_triggers[name] = self._active_trigger(trig.read_text())
+                    self._write(trig, "none")
+                self._write(led / "brightness", str(value))
         except OSError as exc:  # sin permisos u otro fallo: no molestar más
             log.warning("LEDs desactivados (%s)", exc)
             self.enabled = False
@@ -74,7 +71,7 @@ class LedController:
         return True
 
     def restore(self) -> None:
-        """Apaga y devuelve cada LED a su trigger original (Wi-Fi, Bluetooth...)."""
+        """Devuelve cada LED a su trigger original (SD para ACT, encendido para PWR)."""
         if not self.enabled or self.color is None:
             return
         try:

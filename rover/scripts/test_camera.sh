@@ -20,7 +20,7 @@ for n in /sys/class/video4linux/video*; do
 done
 if [ ${#found[@]} -eq 0 ]; then
   echo "  (ninguna). Conecta la webcam al hub y mira:  dmesg | tail -20 ;  lsusb"
-  echo "  Nota: /dev/video0 y /dev/video1 del UNO Q son códecs del chip, no webcams."
+  echo "  Nota: los demás /dev/video* de la Pi 5 son del chip (cámara CSI, ISP, códecs), no webcams."
   exit 1
 fi
 

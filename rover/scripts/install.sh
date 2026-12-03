@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Instalador de la app de control XERA / 4SPACE Mini Rover. Idempotente.
+# Instalador de la app de control XERA / 4SPACE Mini Rover (Raspberry Pi 5, Raspberry Pi OS 64-bit). Idempotente.
 #
 #   ./install.sh                       # interactivo: pregunta antes de cada cambio del sistema
 #   ./install.sh --yes                 # responde "sí" a todo (no interactivo)
@@ -15,6 +15,7 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"          # carpeta rover/
 USER_NAME="${SUDO_USER:-$(id -un)}"
 UNIT=4space-rover.service
 UDEV_RULE=/etc/udev/rules.d/99-4space-xera.rules
+LED_RULE=/etc/udev/rules.d/99-4space-leds.rules
 YES=0; DRY=0; ROVER_ID=""; FORCE=0; NO_SERVICE=0
 
 while [ $# -gt 0 ]; do
@@ -53,7 +54,7 @@ say "1/7 Arquitectura"
 ARCH="$(uname -m)"
 if [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then ok "ARM64 ($ARCH)"
 elif [ "$FORCE" = 1 ]; then warn "Arquitectura $ARCH (continúo por --force)"
-else echo "Este instalador es para ARM64 (UNO Q / Raspberry Pi); aquí hay $ARCH. Usa --force para instalar igualmente."; exit 1; fi
+else echo "Este instalador es para ARM64 (Raspberry Pi OS 64-bit); aquí hay $ARCH. Usa --force para instalar igualmente."; exit 1; fi
 
 # ---------------------------------------------------------------------------
 say "2/7 Dependencias del sistema"
@@ -81,7 +82,7 @@ else .venv/bin/python -m pip install -q -r requirements.txt && ok "dependencias 
 
 # ---------------------------------------------------------------------------
 say "4/7 Permisos de dispositivos (grupos)"
-for g in dialout video gpiod; do
+for g in dialout video gpio; do
   getent group "$g" >/dev/null || { warn "el grupo $g no existe (se omite)"; continue; }
   if id -nG "$USER_NAME" | tr ' ' '\n' | grep -qx "$g"; then ok "$USER_NAME ya está en el grupo $g"
   elif ask "¿Añadir a $USER_NAME al grupo $g?"; then do_cmd sudo usermod -aG "$g" "$USER_NAME"; ok "añadido a $g (cierra sesión y vuelve a entrar para notarlo en tu shell)"
@@ -89,7 +90,7 @@ for g in dialout video gpiod; do
 done
 
 # ---------------------------------------------------------------------------
-say "5/7 Regla udev del ESP32 (/dev/xera-esp32 y sin ModemManager)"
+say "5/7 Reglas udev (ESP32 → /dev/xera-esp32 sin ModemManager; LEDs de la Pi)"
 if ! command -v udevadm >/dev/null; then warn "sin udev: se omite"
 else
   RULE_TMP="$(mktemp)"; trap 'rm -f "$RULE_TMP"' EXIT
@@ -107,6 +108,20 @@ RULE
     do_cmd sudo udevadm trigger --subsystem-match=tty --action=add
     ok "regla instalada (si el ESP32 está conectado, aparecerá /dev/xera-esp32)"
   else warn "sin la regla, ModemManager puede interferir con el ESP32"; fi
+
+  # LEDs ACT (verde) y PWR (rojo) de la Pi: por defecto solo root los puede escribir.
+  LED_TMP="$(mktemp)"; trap 'rm -f "$RULE_TMP" "$LED_TMP"' EXIT
+  cat > "$LED_TMP" <<'RULE'
+# 4SPACE XERA: el servicio (grupo gpio, sin root) usa los LEDs ACT/PWR como indicador de estado.
+SUBSYSTEM=="leds", KERNEL=="ACT|PWR", ACTION=="add", RUN+="/bin/chgrp gpio /sys%p/brightness /sys%p/trigger", RUN+="/bin/chmod g+w /sys%p/brightness /sys%p/trigger"
+RULE
+  if [ -f "$LED_RULE" ] && cmp -s "$LED_TMP" "$LED_RULE"; then ok "regla udev de los LEDs ya instalada"
+  elif ask "¿Instalar $LED_RULE (LEDs de estado sin root)?"; then
+    do_cmd sudo install -m 0644 "$LED_TMP" "$LED_RULE"
+    do_cmd sudo udevadm control --reload-rules
+    do_cmd sudo udevadm trigger --subsystem-match=leds --action=add
+    ok "regla de los LEDs instalada"
+  else warn "sin la regla, los LEDs de estado no funcionarán"; fi
 fi
 
 # ---------------------------------------------------------------------------

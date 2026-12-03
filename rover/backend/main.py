@@ -79,8 +79,8 @@ def create_app(settings: Settings | None = None, config_path: str | Path | None 
                 await asyncio.sleep(1.0)
 
         async def led_loop():
-            """Verde fijo = listo (ESP32 conectado; la webcam es opcional).
-            Rojo parpadeando = el ESP32 falla o no está."""
+            """LED ACT verde fijo = listo (ESP32 conectado; la webcam es opcional).
+            LED PWR rojo parpadeando = el ESP32 falla o no está."""
             tick = 0
             while True:
                 if serial.connected:

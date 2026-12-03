@@ -6,10 +6,10 @@ Wants=network.target
 
 [Service]
 Type=simple
-# Usuario normal, NUNCA root. Grupos dialout (ESP32), video (webcam) y gpiod (LEDs).
+# Usuario normal, NUNCA root. Grupos dialout (ESP32), video (webcam) y gpio (LEDs de la Pi).
 User=@USER@
 Group=@USER@
-SupplementaryGroups=dialout video gpiod
+SupplementaryGroups=dialout video gpio
 WorkingDirectory=@REPO@
 ExecStart=@REPO@/.venv/bin/python -m backend.main --host 0.0.0.0 --port 8000
 Environment=PYTHONUNBUFFERED=1

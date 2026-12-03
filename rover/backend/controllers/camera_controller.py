@@ -2,8 +2,8 @@
 
 Diseño (poca CPU y RAM):
 - La cámara se detecta leyendo /sys/class/video4linux (sin abrirla). Solo cuentan
-  las UVC (driver `uvcvideo`): /dev/video0 y /dev/video1 del UNO Q son los
-  códecs del chip y se ignoran.
+  las UVC (driver `uvcvideo`): los demás /dev/video* de la Pi 5 (rp1-cfe, pispbe,
+  códecs) son del chip y se ignoran.
 - UNA sola captura compartida: `v4l2-ctl` pide MJPG a la cámara y vuelca los JPEG
   tal cual por su salida estándar (sin recodificar). Se enciende con el primer
   espectador y se apaga con el último.

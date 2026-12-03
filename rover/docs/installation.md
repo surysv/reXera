@@ -1,4 +1,15 @@
-# Instalación en el Arduino UNO Q
+# Instalación en la Raspberry Pi 5
+
+## 0. Preparar la tarjeta SD (una vez)
+1. En el PC, abre **Raspberry Pi Imager** → *Raspberry Pi 5* → **Raspberry Pi OS Lite (64-bit)**.
+2. En la personalización (⚙): nombre de equipo (p. ej. `rover-01`), usuario y contraseña,
+   Wi-Fi del taller y **activar SSH**.
+3. Graba la SD, arranca la Pi y entra con `ssh <usuario>@rover-01.local`.
+4. `sudo apt update && sudo apt full-upgrade -y && sudo apt install -y git` y reinicia.
+
+Raspberry Pi OS usa NetworkManager, que es lo que necesitará la Fase 4 (Wi-Fi AP ↔ cliente).
+
+## 1. Instalar la app
 
 ```bash
 git clone https://github.com/4space-uniovi/xera.git && cd xera
@@ -12,14 +23,16 @@ git clone https://github.com/4space-uniovi/xera.git && cd xera
 El instalador (idempotente: se puede repetir) hace, pidiendo confirmación en cada cambio del sistema:
 1. Comprueba ARM64 y las dependencias (`python3-venv`, `v4l-utils`, `git`); ofrece instalarlas con `apt`.
 2. Crea `rover/.venv` e instala `requirements.txt`.
-3. Comprueba que tu usuario está en los grupos `dialout` (ESP32), `video` (webcam) y `gpiod` (LEDs).
-4. Instala la regla udev `/etc/udev/rules.d/99-4space-xera.rules`: crea `/dev/xera-esp32` (enlace estable al
-   ESP32) y le dice a ModemManager que no lo sondee.
+3. Comprueba que tu usuario está en los grupos `dialout` (ESP32), `video` (webcam) y `gpio` (LEDs).
+4. Instala las reglas udev:
+   - `/etc/udev/rules.d/99-4space-xera.rules`: crea `/dev/xera-esp32` (enlace estable al ESP32) y le dice a
+     ModemManager que no lo sondee.
+   - `/etc/udev/rules.d/99-4space-leds.rules`: da los LEDs `ACT`/`PWR` al grupo `gpio` para usarlos sin root.
 5. Guarda el identificador del rover en `rover/config/rover.yaml`.
 6. Instala y activa `4space-rover.service` (usuario normal, no root; se reinicia solo si falla).
 
 `doctor.sh` comprueba todo lo anterior y dice cómo arreglar lo que falle.
-El firmware del ESP32 **no** se carga desde la placa: se hace desde un PC con PlatformIO (ver el README del repo).
+El firmware del ESP32 **no** se carga desde la Pi: se hace desde un PC con PlatformIO (ver el README del repo).
 
 ## Actualizar (`git pull`)
 ```bash
@@ -42,8 +55,9 @@ sudo systemctl restart 4space-rover  # tras cambiar código Python
 ```
 Los cambios en `frontend/` (HTML/CSS/JS) se ven al recargar la página, sin reiniciar nada.
 
-## LEDs del UNO Q
-Verde fijo = ESP32 conectado (la webcam es opcional). Rojo parpadeando = fallo o ESP32 ausente.
+## LEDs de estado (los de la Pi 5, junto al USB-C)
+**ACT verde fijo** = ESP32 conectado (la webcam es opcional). **PWR rojo parpadeando** = fallo o ESP32 ausente.
+Al parar el servicio vuelven a su comportamiento normal (ACT = actividad de la SD, PWR = encendido).
 Se desactivan con `leds.enabled: false` en `config/rover.yaml`.
 
 ## Desinstalar

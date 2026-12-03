@@ -36,7 +36,7 @@ We plan on implementing the following features before December 3rd:
 |---|---|
 | [`firmware/`](firmware) | ESP32-S3 firmware (PlatformIO). Drives the 4 motors and the LEDs from a simple serial protocol. |
 | [`examples/python/`](examples/python) | Sample code to drive the rover from Python. |
-| [`rover/`](rover) | Web control app (live video + virtual joystick) for the onboard Linux computer (Arduino UNO Q / Raspberry Pi), with install scripts, systemd service and tests. |
+| [`rover/`](rover) | Web control app (live video + virtual joystick) for the onboard Raspberry Pi 5, with install scripts, systemd service and tests. |
 | [`img/`](img) | Logos, photos and the board schematic used in this README. |
 
 ## Electronics
@@ -99,7 +99,7 @@ python examples/python/drive.py COM5   # or /dev/ttyACM0 on Linux / Raspberry Pi
 ### 3. Deploy the web control app (GUI) on the rover
 
 The [`rover/`](rover) folder is a web app that runs on the rover's onboard Linux computer
-(Arduino UNO Q or Raspberry Pi) and talks to the ESP32-S3 over USB. From any phone, tablet or
+(a Raspberry Pi 5) and talks to the ESP32-S3 over USB. From any phone, tablet or
 laptop on the same network you get:
 
 - **Live video** from a USB webcam (MJPEG, 640x480 @ 15 fps).
@@ -115,7 +115,7 @@ no Internet is needed once it is installed.
 
 | | |
 |---|---|
-| Onboard computer | Arduino UNO Q (Debian 13, ARM64) or a Raspberry Pi with a 64-bit Debian-based OS, reachable over SSH. |
+| Onboard computer | Raspberry Pi 5 with Raspberry Pi OS Lite (64-bit), reachable over SSH (see [rover/docs/installation.md](rover/docs/installation.md)). |
 | ESP32-S3 | Flashed with the firmware in [`firmware/`](firmware) (step 1), connected to the computer by USB (a hub is fine). The firmware must be the version with the **command watchdog**. |
 | Webcam (optional) | Any USB UVC camera that can output MJPEG. |
 | Internet | Only during the installation (`apt` / `pip`). |
@@ -133,7 +133,7 @@ cd xera
 
 `./install.sh` is safe to run again. It: checks the architecture, installs the missing apt packages
 (`python3-venv`, `v4l-utils`, `git`), creates the Python virtual environment in `rover/.venv`, makes sure your user
-is in the `dialout` / `video` / `gpiod` groups, installs a udev rule (stable `/dev/xera-esp32` link, keeps ModemManager
+is in the `dialout` / `video` / `gpio` groups, installs udev rules (status LEDs usable without root; stable `/dev/xera-esp32` link, keeps ModemManager
 away from the ESP32), saves the rover name, and installs and starts the `4space-rover` systemd service.
 Useful options: `--rover-id 03` (names the rover `4SPACE-ROVER-03`), `--dry-run` (only shows what it would do),
 `--no-service` (no systemd, for a development PC). It does **not** touch the network settings.
@@ -154,8 +154,8 @@ http://<rover-ip>:8000
 3. Tab **Ajustes** edits the rover name, serial port, baud rate, camera and maximum speed
    (saved to `rover/config/rover.yaml`).
 
-The two RGB LEDs of the Arduino UNO Q show the state: **solid green** = ESP32 connected and ready,
-**blinking red** = the ESP32 is missing or failing.
+The Pi 5's own status LEDs (next to the USB-C port) show the state: **solid green ACT** = ESP32 connected
+and ready, **blinking red PWR** = the ESP32 is missing or failing.
 
 #### First test (safety)
 
@@ -211,7 +211,7 @@ Start with `./doctor.sh`. Common cases:
 | "ESP32 disconnected" / blinking red LEDs | `ls /dev/ttyACM* /dev/xera-esp32`; check the USB cable/hub; your user must be in `dialout`. |
 | Wheels turn on the spot when you push forward | Protocol order mismatch: the firmware expects `throttle,steering` (this app already sends it that way); make sure you run the current version (`./update.sh`). |
 | Rover keeps going if the cable is pulled | Old firmware without the watchdog: flash the current one. |
-| "Webcam disconnected" | `./rover/scripts/test_camera.sh`; the camera must support MJPEG. `/dev/video0`/`video1` on the UNO Q are not webcams. |
+| "Webcam disconnected" | `./rover/scripts/test_camera.sh`; the camera must support MJPEG. The Pi's other `/dev/video*` nodes belong to the chip, not webcams. |
 | Serial port busy | Close the PlatformIO serial monitor (or any program using the port) while the service is running. |
 
 More documentation: [`rover/docs/`](rover/docs) (architecture, UART protocol, installation).

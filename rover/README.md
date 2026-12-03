@@ -1,7 +1,7 @@
 # 4SPACE Mini Rover
 
 Control web para los mini rovers de los talleres de robótica de **4Space Uniovi**.
-Un **Arduino UNO Q** (Debian ARM64) sirve una web con vídeo en directo y un joystick
+Una **Raspberry Pi 5** (Raspberry Pi OS Lite 64-bit) sirve una web con vídeo en directo y un joystick
 virtual, y manda las órdenes por USB a un **ESP32-S3** que mueve los motores.
 
 Sin Docker, sin ROS 2, sin frameworks frontend, sin base de datos:
@@ -28,7 +28,7 @@ git clone https://github.com/4space-uniovi/xera.git && cd xera
 
 Detalles y opciones (`--yes`, `--dry-run`, `--rover-id`) y cómo actualizar con `./update.sh` (git pull) en [docs/installation.md](docs/installation.md).
 
-## Probarlo ya (modo demo, en cualquier ordenador o en el UNO Q)
+## Probarlo ya (modo demo, en cualquier ordenador o en la Pi)
 
 ```bash
 git clone https://github.com/4space-uniovi/xera.git && cd xera/rover
@@ -39,7 +39,7 @@ python3 -m venv .venv
 
 > En Debian puede faltar el paquete del venv: `sudo apt install python3-venv python3-pip`.
 
-Abre `http://localhost:8000` (o la IP del UNO Q) → **Pedir control** → arrastra el joystick.
+Abre `http://localhost:8000` (o la IP de la Pi) → **Pedir control** → arrastra el joystick.
 En la pestaña **Estado** verás las tramas `throttle,steering` que recibiría el ESP32 (simulado).
 
 Pruebas automáticas (no necesitan hardware):

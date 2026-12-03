@@ -5,15 +5,16 @@
 > Esta prueba arranca con la velocidad máxima al **20 %** (`config/rover.yaml`).
 
 ## 1. Conectar
-1. Apaga el UNO Q, conecta el hub USB-C con el ESP32-S3 y la webcam, y enciéndelo.
+1. Apaga la Pi, conecta el ESP32-S3 y la webcam a sus puertos USB (o a un hub alimentado) y enciéndela.
+   Usa la fuente oficial de 27 W: con menos, la Pi 5 limita la corriente de los USB.
 2. Se conectará a la Wi-Fi de siempre (todavía no hay modo AP: llega en la Fase 4).
-   Conéctate por SSH: `ssh arduino@<ip>`.
+   Conéctate por SSH: `ssh <usuario>@<nombre>.local` (los que pusiste en Raspberry Pi Imager).
 
 ## 2. Comprobar que Linux ve los dispositivos
 ```bash
 lsusb                              # deben aparecer el ESP32-S3 y la webcam
 ls /dev/ttyACM* /dev/ttyUSB*       # el ESP32
-./scripts/test_camera.sh           # la webcam (ignora /dev/video0 y 1: son del chip)
+./scripts/test_camera.sh           # la webcam (ignora los /dev/video* del chip de la Pi)
 ```
 Si algo falta: `dmesg | tail -30`.
 
@@ -30,7 +31,7 @@ cd ~/4space-mini-rover
 nohup ./scripts/run.sh > /tmp/rover.log 2>&1 &
 tail -f /tmp/rover.log             # Ctrl-C para salir del log; el servidor sigue
 ```
-Abre `http://<ip-del-uno-q>:8000` → **Pedir control** → mueve el joystick. En **Estado**
+Abre `http://<ip-de-la-pi>:8000` → **Pedir control** → mueve el joystick. En **Estado**
 verás el puerto serie, las tramas enviadas y la webcam. Para parar el servidor: `pkill -f backend.main`.
 
 ## 5. Si algo falla
@@ -39,6 +40,6 @@ verás el puerto serie, las tramas enviadas y la webcam. Para parar el servidor:
 | ESP32 "Desconectado" | `ls /dev/ttyACM*`; `groups` debe incluir `dialout`; `tail /tmp/rover.log` |
 | Se conecta pero no se mueve | Comprueba baudrate (115200 por defecto) y que el firmware tenga su watchdog; ver `docs/uart_protocol.md` |
 | El ESP32 se reinicia al abrir el puerto | Ya se abre con DTR/RTS a 0; si persiste, revisa el firmware |
-| Webcam "desconectada" | `./scripts/test_camera.sh`; ¿hub con alimentación suficiente? |
+| Webcam "desconectada" | `./scripts/test_camera.sh`; ¿hub con alimentación suficiente? ¿fuente de 27 W? (`vcgencmd get_throttled` debe dar `0x0`) |
 | "La cámara no entrega MJPEG" | La cámara solo da YUYV: prueba otra resolución o avísame (hace falta `ffmpeg`) |
 | Muchas tramas basura en el ESP32 | `ModemManager` puede sondear los `ttyACM*`: se desactiva para ese USB en la Fase 5 |

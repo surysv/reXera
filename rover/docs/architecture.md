@@ -42,4 +42,4 @@ FastAPI (backend/main.py)  ── un solo proceso, usuario sin privilegios
 ## Decisiones
 - Sin base de datos: ajustes en `config/rover.yaml` (escritura atómica, sin credenciales).
 - `MotionManager` no conoce HTTP ni WebSockets y recibe el reloj por parámetro → pruebas rápidas y deterministas.
-- Un único proceso y un solo hilo de eventos: poca RAM en el UNO Q.
+- Un único proceso y un solo hilo de eventos: poca RAM y CPU en la Raspberry Pi.

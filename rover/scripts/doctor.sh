@@ -13,10 +13,12 @@ meh()  { printf '  \033[33m!\033[0m %s\n' "$1"; [ -n "${2:-}" ] && printf '     
 head() { printf '\n\033[1;36m%s\033[0m\n' "$*"; }
 
 head "Sistema"
-case "$(uname -m)" in aarch64|arm64) ok "ARM64";; *) meh "arquitectura $(uname -m) (la placa debería ser ARM64)";; esac
+case "$(uname -m)" in aarch64|arm64) ok "ARM64";; *) meh "arquitectura $(uname -m) (la Pi debería ser ARM64: Raspberry Pi OS 64-bit)";; esac
+MODEL="$(tr -d '\0' 2>/dev/null < /proc/device-tree/model || true)"
+case "$MODEL" in "Raspberry Pi 5"*) ok "$MODEL";; "") meh "no es una Raspberry Pi (normal en un PC)";; *) meh "$MODEL (el proyecto está pensado para la Pi 5)";; esac
 command -v python3 >/dev/null && ok "python3 $(python3 -V 2>&1 | cut -d' ' -f2)" || bad "falta python3" "sudo apt install python3"
 command -v v4l2-ctl >/dev/null && ok "v4l2-ctl" || bad "falta v4l2-ctl" "sudo apt install v4l-utils"
-for g in dialout video gpiod; do
+for g in dialout video gpio; do
   getent group "$g" >/dev/null || continue
   id -nG | tr ' ' '\n' | grep -qx "$g" && ok "usuario en grupo $g" || bad "tu usuario no está en el grupo $g" "sudo usermod -aG $g $USER  (y vuelve a iniciar sesión)"
 done
@@ -63,10 +65,12 @@ for n in /sys/class/video4linux/video*; do
 done
 [ "$found" = 1 ] || meh "no se ve ninguna webcam USB (es opcional)" "./scripts/test_camera.sh"
 
-head "LEDs del UNO Q"
-if [ -e /sys/class/leds/green:user/brightness ]; then
-  [ -w /sys/class/leds/green:user/brightness ] && ok "LEDs escribibles" || bad "sin permiso para los LEDs" "usuario en el grupo gpiod"
-else meh "esta máquina no tiene los LEDs del UNO Q (normal en un PC)"; fi
+head "LEDs de estado (ACT/PWR de la Pi)"
+if [ -e /sys/class/leds/ACT/brightness ]; then
+  [ -f /etc/udev/rules.d/99-4space-leds.rules ] && ok "regla udev de los LEDs instalada" || bad "regla udev de los LEDs no instalada" "./scripts/install.sh"
+  [ "$(stat -c %G /sys/class/leds/ACT/brightness)" = gpio ] && ok "LEDs asignados al grupo gpio" \
+    || bad "los LEDs siguen siendo solo de root" "sudo udevadm trigger --subsystem-match=leds --action=add"
+else meh "esta máquina no tiene los LEDs ACT/PWR (normal en un PC)"; fi
 
 head "Red (solo lectura)"
 if command -v nmcli >/dev/null; then

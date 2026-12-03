@@ -1,7 +1,7 @@
 [project]
 name = "4space-mini-rover"
 version = "0.1.0"
-description = "Control web para mini rovers de 4Space Uniovi (Arduino UNO Q + ESP32-S3)"
+description = "Control web para mini rovers de 4Space Uniovi (Raspberry Pi 5 + ESP32-S3)"
 requires-python = ">=3.10"
 dependencies = [
   "fastapi>=0.110",

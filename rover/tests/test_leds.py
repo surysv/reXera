@@ -1,15 +1,15 @@
-from backend.controllers.led_controller import RGB_LEDS, LedController
+from backend.controllers.led_controller import LEDS, LedController
 
 
 def make_sysfs(tmp_path, triggers=None):
-    triggers = triggers or {"green:wlan": "none [phy0tx]", "blue:bt": "none [bluetooth-power]"}
-    for rgb in RGB_LEDS:
-        for name in rgb:
-            d = tmp_path / name
-            d.mkdir()
-            (d / "brightness").write_text("0")
-            if name in triggers:
-                (d / "trigger").write_text(triggers[name])
+    # Como en la Pi 5: ACT parpadea con la SD, PWR encendido fijo
+    triggers = triggers or {"ACT": "none [mmc0] timer", "PWR": "none default-on [default-on]"}
+    for name in LEDS:
+        d = tmp_path / name
+        d.mkdir()
+        (d / "brightness").write_text("0")
+        if name in triggers:
+            (d / "trigger").write_text(triggers[name])
     return tmp_path
 
 
@@ -17,13 +17,19 @@ def val(root, name):
     return (root / name / "brightness").read_text()
 
 
-def test_green_sets_only_green_channels(tmp_path):
+def test_green_lights_act_only(tmp_path):
     root = make_sysfs(tmp_path)
     leds = LedController(root)
     assert leds.set_color("green") is True
-    for r, g, b in RGB_LEDS:
-        assert (val(root, r), val(root, g), val(root, b)) == ("0", "1", "0")
-    assert (root / "green:wlan" / "trigger").read_text() == "none"   # sin parpadeo de Wi-Fi
+    assert (val(root, "ACT"), val(root, "PWR")) == ("1", "0")
+    assert (root / "ACT" / "trigger").read_text() == "none"   # sin parpadeo de la SD
+    assert (root / "PWR" / "trigger").read_text() == "none"
+
+
+def test_red_lights_pwr_only(tmp_path):
+    root = make_sysfs(tmp_path)
+    LedController(root).set_color("red")
+    assert (val(root, "ACT"), val(root, "PWR")) == ("0", "1")
 
 
 def test_no_rewrite_when_color_unchanged(tmp_path):
@@ -37,9 +43,8 @@ def test_restore_returns_original_triggers(tmp_path):
     leds = LedController(root)
     leds.set_color("green")
     leds.restore()
-    assert (root / "green:wlan" / "trigger").read_text() == "phy0tx"
-    assert (root / "blue:bt" / "trigger").read_text() == "bluetooth-power"
-    assert val(root, "green:user") == "0"
+    assert (root / "ACT" / "trigger").read_text() == "mmc0"
+    assert (root / "PWR" / "trigger").read_text() == "default-on"
 
 
 def test_no_leds_on_a_pc_is_a_noop(tmp_path):
@@ -64,7 +69,7 @@ def test_permission_error_disables_leds(tmp_path, monkeypatch):
 def test_disabled_in_config_does_nothing(tmp_path):
     root = make_sysfs(tmp_path)
     LedController(root, enabled=False).set_color("green")
-    assert val(root, "green:user") == "0"
+    assert val(root, "ACT") == "0"
 
 
 def test_demo_mode_never_touches_real_leds():
