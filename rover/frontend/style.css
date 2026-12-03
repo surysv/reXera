@@ -953,6 +953,44 @@ input[type=range] {
 }
 
 
+.invert-row {
+
+  display: flex;
+
+  flex-wrap: wrap;
+
+  gap: 8px 18px;
+
+  align-items: center;
+
+  margin-top: 12px;
+
+  color: var(--muted);
+
+  font-size: .9rem;
+}
+
+.invert-row label {
+
+  display: inline-flex;
+
+  gap: 6px;
+
+  align-items: center;
+
+  color: var(--text);
+
+  cursor: pointer;
+}
+
+.invert-row input {
+
+  width: 18px;
+
+  height: 18px;
+}
+
+
 /* ================================================= */
 /* DOS SERVOS */
 /* ================================================= */

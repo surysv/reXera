@@ -31,7 +31,11 @@
     servoAngles: {
       1: 0,
       2: 0
-    }
+    },
+
+    // Inversión de ejes de conducción (se guarda en este navegador).
+    invertX: localStorage.getItem("rover.invertX") === "1",
+    invertY: localStorage.getItem("rover.invertY") === "1"
   };
 
   // ====================================================
@@ -406,6 +410,9 @@ function handleRandomLedButton(gp) {
         input = { x: joy.x, y: joy.y };
       }
 
+      if (S.invertX) input.x = -input.x || 0;
+      if (S.invertY) input.y = -input.y || 0;
+
       let boost = (
         !suspended &&
         S.inputSource === "gamepad" &&
@@ -513,7 +520,24 @@ function handleRandomLedButton(gp) {
     }
   );
 
-    // ====================================================
+  // ====================================================
+  // INVERTIR CONTROLES
+  // ====================================================
+  [["invert-x", "invertX"], ["invert-y", "invertY"]].forEach(([id, key]) => {
+    const box = $(id);
+    box.checked = S[key];
+    box.addEventListener("change", () => {
+      S[key] = box.checked;
+      localStorage.setItem("rover." + key, box.checked ? "1" : "0");
+      // Igual que al cambiar de fuente: exigir neutro antes de reanudar.
+      S.stopLatched = true;
+      S.resumeBlocked = true;
+      joy.reset();
+      send({ type: "move", x: 0, y: 0, boost: 0 });
+    });
+  });
+
+  // ====================================================
   // SLIDERS DE LOS SERVOS
   // ====================================================
 
